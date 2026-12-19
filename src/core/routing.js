@@ -86,5 +86,64 @@ export function createRouter(settings = {}, { storage, amapDeps } = {}) {
       if (isAmap) persistSoon();
       return leg;
     },
+    /**
+     * 构建 N×N 距离/时长矩阵（多单凑单用）。
+     * - 估算模式：直接按直线估算算所有点对
+     * - 高德模式：同坐标 → 0；有缓存用缓存；缺失的按「终点」分组，用距离测量接口一对多批量算（≤N 次请求）
+     * @param {Array} points [{lng,lat}]
+     * @param {function} [onProgress] (doneCalls, totalCalls) => void
+     * @returns {Promise<Array<Array<{distanceKm, durationMin, source}>>>}
+     */
+    async buildMatrix(points, onProgress) {
+      const n = points.length;
+      const mat = Array.from({ length: n }, () => new Array(n));
+      const zero = { distanceKm: 0, durationMin: 0, source: isAmap ? 'amap' : 'estimate' };
+      for (let i = 0; i < n; i++) mat[i][i] = zero;
+
+      if (!isAmap) {
+        for (let i = 0; i < n; i++) {
+          for (let j = 0; j < n; j++) {
+            if (i !== j) mat[i][j] = await base.route(points[i], points[j]);
+          }
+        }
+        if (onProgress) onProgress(1, 1);
+        return mat;
+      }
+
+      const ck = (p) => `${p.lng},${p.lat}`;
+      const missingByDest = new Map(); // destIndex -> [originIndex...]
+      for (let i = 0; i < n; i++) {
+        for (let j = 0; j < n; j++) {
+          if (i === j) continue;
+          if (ck(points[i]) === ck(points[j])) {
+            mat[i][j] = zero;
+            continue;
+          }
+          const key = `${ck(points[i])}|${ck(points[j])}`;
+          if (mem.has(key)) {
+            mat[i][j] = mem.get(key);
+            continue;
+          }
+          if (!missingByDest.has(j)) missingByDest.set(j, []);
+          missingByDest.get(j).push(i);
+        }
+      }
+
+      const dests = [...missingByDest.entries()];
+      const totalCalls = dests.length;
+      let doneCalls = 0;
+      for (const [j, origins] of dests) {
+        const legs = await base.distances(points[j], origins.map((i) => points[i]));
+        origins.forEach((i, k) => {
+          const leg = legs[k];
+          mat[i][j] = leg;
+          mem.set(`${ck(points[i])}|${ck(points[j])}`, leg);
+        });
+        doneCalls += 1;
+        if (onProgress) onProgress(doneCalls, totalCalls);
+      }
+      if (totalCalls) persistSoon();
+      return mat;
+    },
   };
 }

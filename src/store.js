@@ -3,7 +3,7 @@ import { reactive, watch, toRaw } from 'vue';
 import { mergeSettings } from './core/defaults.js';
 import { createRouter } from './core/routing.js';
 import { evaluateOrder, platformFee, round2 } from './core/pricing.js';
-import { optimizeCombos } from './core/optimizer.js';
+import { planCombos } from './core/planner.js';
 import { extractImportText } from './core/importUrl.js';
 
 const STORAGE_KEY = 'sfc-advisor-v1';
@@ -253,13 +253,15 @@ export function evaluateAll() {
   return Promise.all(state.orders.map((o) => evaluateOrderItem(o)));
 }
 
-// ---------- 凑单 ----------
+// ---------- 凑单（多单决策求解） ----------
 /**
- * @param {Array} selectedOrders 已勾选的订单（reactive 对象）
- * @param {function} [onProgress] (done, total) => void
- * @returns {Promise<Array>} optimizeCombos 的结果；orderIdxs 下标对应 selectedOrders
+ * 求解凑单方案：候选订单最多 30 单（UI 限制），约束来自 state.settings。
+ * 点编号约定（与 planner.js 一致）：0=行程起点，1=行程终点；第 i 笔订单：上车点=2+2i，下车点=3+2i
+ * @param {Array} selectedOrders 已勾选的订单（reactive 对象），下标即订单编号
+ * @param {function} [onProgress] ({ phase:'matrix', done, total }) => void
+ * @returns {Promise<{plans: Array, excluded: Array<{idx:number, reason:string}>, stats: object}>}
  */
-export async function computeCombos(selectedOrders, onProgress) {
+export async function solveCombos(selectedOrders, onProgress) {
   const tO = await ensureResolved(state.trip, 'originText', 'origin');
   if (!tO.ok) throw new Error('行程起点：' + tO.error);
   const tD = await ensureResolved(state.trip, 'destText', 'dest');
@@ -270,8 +272,8 @@ export async function computeCombos(selectedOrders, onProgress) {
     const b = await ensureResolved(o, 'destText', 'dest');
     if (!b.ok) throw new Error(`订单「${o.originText || '?'}→${o.destText || '?'}」终点：${b.error}`);
   }
+
   const resolved = selectedOrders.map((o) => ({
-    id: o.id,
     passengers: Number(o.passengers) || 1,
     price: Number(o.price) || 0,
     platform: o.platform,
@@ -280,45 +282,29 @@ export async function computeCombos(selectedOrders, onProgress) {
     departTime: o.departTime,
   }));
 
-  // 点表：S 行程起点，E 行程终点，P{i} 第 i 单上车点，D{i} 第 i 单下车点
-  const pointKeys = ['S', 'E'];
-  const pts = { S: state.trip.origin, E: state.trip.dest };
-  selectedOrders.forEach((o, i) => {
-    pointKeys.push('P' + i, 'D' + i);
-    pts['P' + i] = o.origin;
-    pts['D' + i] = o.dest;
-  });
+  // 点表：0=行程起点，1=行程终点，订单 i：上车点 2+2i、下车点 3+2i
+  const pts = [state.trip.origin, state.trip.dest];
+  for (const o of selectedOrders) pts.push(o.origin, o.dest);
 
   const router = getRouter();
-  const legMap = new Map();
-  const pairs = [];
-  for (const a of pointKeys) for (const b of pointKeys) if (a !== b) pairs.push([a, b]);
-  const total = pairs.length;
-  let done = 0;
-  const worker = async () => {
-    while (pairs.length) {
-      const [a, b] = pairs.shift();
-      const leg = await router.route(pts[a], pts[b]);
-      legMap.set(a + '>' + b, leg);
-      done += 1;
-      if (onProgress) onProgress(done, total);
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(4, total) }, () => worker()));
-
+  const matrix = await router.buildMatrix(pts, (done, total) => {
+    if (onProgress) onProgress({ phase: 'matrix', done, total });
+  });
   const getLeg = (a, b) => {
-    const leg = legMap.get(a + '>' + b);
+    const leg = matrix[a] && matrix[a][b];
     if (!leg) throw new Error(`路线数据缺失：${a}→${b}`);
     return leg;
   };
 
-  return optimizeCombos({
+  const res = planCombos({
     trip: state.trip,
     orders: resolved,
     getLeg,
     settings: state.settings,
     options: { conservativeReturn: state.ui.conservativeReturn, maxResults: 8 },
   });
+  if (onProgress) onProgress({ phase: 'done', done: 1, total: 1 });
+  return res;
 }
 
 // ---------- 流水记录 ----------

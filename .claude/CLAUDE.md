@@ -9,7 +9,7 @@
 - `README.md` — 总说明、参数配置、高德 key 申请、已知限制
 - `docs/使用指南.md` / `docs/架构设计.md` — 使用操作 / 模块与算法
 - `src/core/` — 纯逻辑（无 Vue 依赖，必须有单测）：
-  `pricing.js` 单笔收益 · `optimizer.js` 凑单优化 · `parser.js` 文本解析 · `geo.js`/`cities.js` 估算路线 ·
+  `pricing.js` 单笔收益 · `planner.js` 多单决策求解器（≤8 单精确 / >8 单 beam，约束+目标函数+排除原因） · `optimizer.js` 旧版小规模精确引擎（单测保留） · `parser.js` 文本解析 · `geo.js`/`cities.js` 估算路线 ·
   `routing.js`/`amap.js` 路线抽象与高德适配（Web 服务 REST，串行限流队列 + 本地路线缓存） · `vision.js` 视觉识图 · `importUrl.js` 地址栏带参导入（?text=） · `stats.js` 统计 · `defaults.js` 默认值与 `num()`
 - `.github/workflows/deploy.yml` — push main 自动测试+构建+发布 GitHub Pages
 - `src/store.js` — 全局 reactive 状态、localStorage 持久化（键 `sfc-advisor-v1`）、评估/凑单/记录动作
@@ -22,7 +22,8 @@
 ## 重要规则
 1. 核心业务逻辑放 `src/core/` 纯函数，先在 `tests/` 写测试；`npx vitest run` 必须全绿。
 2. 设置数字统一走 `num(v, fallback)`（空串回退默认值；**0 是合法值，禁止 `||` 兜底**）。
-3. `optimizeCombos` 的 `orderIdxs` / `stops[].idx` 是传入 orders 的**全局下标**；CombineView 的 `results[].orders` 必须是完整已选快照。
+3. `planCombos` / `optimizeCombos` 的 `orderIdxs` / `stops[].idx` 都是传入 orders 的**全局下标**；CombineView 的 `results[].orders` 必须是完整已选快照。planner 点编号约定：0=S 起点，1=E 终点，订单 gIdx 上车=2+2*gIdx、下车=3+2*gIdx（与 `store.solveCombos` 的 `pts` 顺序对齐）。凑单页入口是 `store.solveCombos(selectedOrders, onProgress)` → `router.buildMatrix` → `planCombos`。
+3b. 组合约束存在 `state.settings`：`maxOrders`(0=不限)/`minProfit`/`maxTotalKm`(0=不限)/`latestArrival`/`objective`(net|hourly|perKm)/`avoidDriverToll`；新增约束要同步 `planner.readConstraints`、`CombineView` 约束面板与 watch 失效列表、`mergeSettings`、README 参数表。
 4. 地点文本→地点对象统一走 `ensureResolved` / `resolvePlaceText`；编辑订单一律清掉 `origin/dest` 重新解析。
 5. 不接受任何“调平台接口/自动抢单/爬订单大厅”的需求；订单数据来源只允许：粘贴文本、截图识图、手动录入。
 6. 手机优先布局（`max-width: 560px`，底部 tabbar，弹层底部弹出）；不引 UI 框架，纯 CSS 变量（含深色模式）。
@@ -33,6 +34,10 @@
 11. 部署：仓库 `lllyp78/sfc-advisor` 的 main 分支 → GitHub Actions 自动发布到 Pages。提交前确认没有把高德 key、视觉 API key、测试数据写进仓库文件（key 只在用户浏览器 localStorage）。
 
 ## 最近更新记录
+- 2026-12-19 v0.2.0：凑单 2.0「多单决策求解器」——候选 30 单；`planner.js`（≤8 单精确枚举 / >8 单 beam search 宽度 40）；
+  本趟约束：最多接单数、最少总利润、最大总里程、最晚到达终点、排序目标（净赚/时薪/每公里）、不接需车主出高速费的单；
+  未入选订单给原因；建议接送顺序（含等待/ETA）随方案输出。
+  高德矩阵改用「距离测量」一对多接口（`amap.distances`，≤50 起点/次；N 点 ≤N 次请求）+ `router.buildMatrix`，12 单 ~11s、30 单 ~22s。124 个测试全绿。
 - 2026-12-19 v0.1.2：快捷录入（合规减少手工操作）——① 粘贴弹层「从剪贴板读取」一键解析；② 地址栏 `?text=` 导入
   （`importUrl.extractImportText/cleanImportUrl`，store 启动置 `pendingImport`，EvaluateView onMounted 消费并弹表单）；
   ③ manifest `share_target`（GET）安卓分享面板“分享订单 → 顺风车参谋”；iPhone 用快捷指令拼同样链接（写进使用指南）。

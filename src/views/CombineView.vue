@@ -1,15 +1,16 @@
 <script setup>
 import { ref, computed, watch } from 'vue';
-import { state, computeCombos } from '../store.js';
+import { state, solveCombos } from '../store.js';
 import { PLATFORM_MAP } from '../core/defaults.js';
+import { OBJECTIVES } from '../core/planner.js';
 import { yuan, fmtMin, addMinToClock, VERDICT_META } from '../format.js';
 
-const MAX_SELECT = 6;
+const MAX_SELECT = 30;
 const selected = ref([]);
 const computing = ref(false);
-const progress = ref({ done: 0, total: 0 });
+const progress = ref({ phase: '', done: 0, total: 0 });
 const error = ref('');
-const results = ref([]); // [{ combo, orders }]
+const results = ref(null); // { plans: [{combo, orders}], excluded: [{idx, reason}], stats, snap }
 
 const candidates = computed(() => state.orders);
 const selectedOrders = computed(() =>
@@ -18,35 +19,71 @@ const selectedOrders = computed(() =>
 const tripReady = computed(
   () => String(state.trip.originText || '').trim() && String(state.trip.destText || '').trim(),
 );
+const objectiveLabel = computed(
+  () => OBJECTIVES.find((o) => o.key === state.settings.objective)?.label || '净赚优先',
+);
 
-// 勾选变化 / 订单被删除时，旧结果作废
+// 勾选变化 / 订单被删除 → 旧结果作废
 watch(
   () => state.orders.map((o) => o.id).join(','),
   () => {
     selected.value = selected.value.filter((id) => state.orders.some((o) => o.id === id));
-    results.value = [];
+    results.value = null;
   },
 );
-watch(selected, () => (results.value = []));
+watch(selected, () => (results.value = null), { deep: true });
+// 约束 / 行程变了 → 旧结果作废
+watch(
+  () =>
+    [
+      state.settings.maxOrders,
+      state.settings.minProfit,
+      state.settings.maxTotalKm,
+      state.settings.latestArrival,
+      state.settings.objective,
+      state.settings.avoidDriverToll,
+      state.settings.maxDetourKm,
+      state.settings.seats,
+      state.settings.timeWindowMin,
+      state.settings.minHourly,
+      state.ui.conservativeReturn,
+      state.trip.originText,
+      state.trip.destText,
+      state.trip.departTime,
+    ].join('|'),
+  () => (results.value = null),
+);
 
 function toggle(id) {
   const i = selected.value.indexOf(id);
   if (i >= 0) selected.value.splice(i, 1);
   else if (selected.value.length < MAX_SELECT) selected.value.push(id);
 }
+function selectAll() {
+  selected.value = state.orders.slice(0, MAX_SELECT).map((o) => o.id);
+}
+function clearSel() {
+  selected.value = [];
+}
 
 function platOf(key) {
   return PLATFORM_MAP[key] || PLATFORM_MAP.other;
 }
-
 function etaText(min) {
   if (state.trip.departTime) return addMinToClock(state.trip.departTime, min);
   return `+${fmtMin(min)}`;
 }
 
+const pct = computed(() => (progress.value.total ? Math.round((progress.value.done / progress.value.total) * 100) : 0));
+const progressText = computed(() => {
+  if (!computing.value) return '';
+  if (progress.value.phase === 'matrix') return `路线矩阵 ${progress.value.done} / ${progress.value.total}`;
+  return '求解中…';
+});
+
 async function run() {
   error.value = '';
-  results.value = [];
+  results.value = null;
   if (!tripReady.value) {
     error.value = '先去「评估」页把计划行程的出发地和目的地填好';
     return;
@@ -56,10 +93,10 @@ async function run() {
     return;
   }
   computing.value = true;
-  progress.value = { done: 0, total: 0 };
+  progress.value = { phase: '', done: 0, total: 0 };
   try {
-    const combos = await computeCombos(selectedOrders.value, (done, total) => {
-      progress.value = { done, total };
+    const res = await solveCombos(selectedOrders.value, (p) => {
+      progress.value = p;
     });
     const snap = selectedOrders.value.map((o) => ({
       id: o.id,
@@ -70,10 +107,15 @@ async function run() {
       price: Number(o.price) || 0,
       passengers: Number(o.passengers) || 1,
     }));
-    // 注意：combo.orderIdxs / stops[].idx 都是「已选订单快照 snap」的下标（全局下标），
-    // 所以这里要存整份 snap，不能只存该组合选中的那几单，否则单跑第 2 单时下标会越界。
-    results.value = combos.map((c) => ({ combo: c, orders: snap }));
-    if (!combos.length) error.value = '没有能凑在一起的组合（可能乘客数超过了座位数上限）';
+    results.value = {
+      plans: res.plans.map((pl) => ({ combo: pl, orders: snap })),
+      excluded: res.excluded,
+      stats: res.stats,
+      snap,
+    };
+    if (!res.plans.length) {
+      error.value = '没有满足约束的组合：放宽接单数 / 利润 / 里程 / 最晚到达 / 绕路，或减少勾选';
+    }
   } catch (e) {
     error.value = e?.message || '计算出错';
   } finally {
@@ -81,7 +123,16 @@ async function run() {
   }
 }
 
-const pct = computed(() => (progress.value.total ? Math.round((progress.value.done / progress.value.total) * 100) : 0));
+// 没进入推荐方案的其余订单（非硬性排除）
+const otherCount = computed(() => {
+  if (!results.value) return 0;
+  const inPlans = new Set();
+  for (const p of results.value.plans) for (const g of p.combo.orderIdxs) inPlans.add(g);
+  const hard = new Set(results.value.excluded.map((e) => e.idx));
+  let n = 0;
+  for (let i = 0; i < (results.value.stats?.candidates || 0); i++) if (!inPlans.has(i) && !hard.has(i)) n += 1;
+  return n;
+});
 </script>
 
 <template>
@@ -104,62 +155,120 @@ const pct = computed(() => (progress.value.total ? Math.round((progress.value.do
     <div v-else class="notice">还没填计划行程，先去「评估」页填好出发地和目的地。</div>
   </div>
 
+  <!-- 本趟约束 -->
+  <div class="card col">
+    <div class="card-title">
+      <h2>本趟约束</h2>
+      <span class="sub">0 或留空 = 不限</span>
+    </div>
+    <div class="row">
+      <div class="field">
+        <label>最多接单数（0=不限）</label>
+        <input class="input" type="number" inputmode="numeric" min="0" max="10" step="1" v-model.number="state.settings.maxOrders" />
+      </div>
+      <div class="field">
+        <label>最少总利润（元）</label>
+        <input class="input" type="number" inputmode="decimal" min="0" step="10" v-model.number="state.settings.minProfit" />
+      </div>
+    </div>
+    <div class="row">
+      <div class="field">
+        <label>最大总里程（km，0=不限）</label>
+        <input class="input" type="number" inputmode="decimal" min="0" step="10" v-model.number="state.settings.maxTotalKm" />
+      </div>
+      <div class="field">
+        <label>最晚到达终点</label>
+        <input class="input" type="time" v-model="state.settings.latestArrival" />
+      </div>
+    </div>
+    <div class="field">
+      <span class="field-label">排序目标</span>
+      <div class="seg">
+        <button
+          v-for="o in OBJECTIVES"
+          :key="o.key"
+          class="seg-btn"
+          :class="{ active: state.settings.objective === o.key }"
+          @click="state.settings.objective = o.key"
+        >
+          {{ o.label }}
+        </button>
+      </div>
+    </div>
+    <label class="row" style="gap: 6px; font-size: 13px; cursor: pointer">
+      <input type="checkbox" v-model="state.settings.avoidDriverToll" />
+      <span>不接需要车主承担（含平摊）高速费的单</span>
+    </label>
+    <div class="hint">
+      另外还会用「设置」页里的：座位数 {{ state.settings.seats }}、最大绕路 {{ state.settings.maxDetourKm }}km、时间窗宽容 {{ state.settings.timeWindowMin }} 分钟、目标时薪 ¥{{ state.settings.minHourly }}/时。
+      最晚到达需要填了「计划出发时间」才生效。
+    </div>
+  </div>
+
+  <!-- 勾选候选订单 -->
   <div class="card col">
     <div class="card-title">
       <h2>勾选要凑的订单</h2>
-      <span class="sub">最多 {{ MAX_SELECT }} 单 · 已选 {{ selected.length }}</span>
+      <span class="sub">最多 {{ MAX_SELECT }} 单 · 已选 {{ selected.length }} / {{ candidates.length }}</span>
     </div>
     <div v-if="!candidates.length" class="empty">还没有候选订单，先去「评估」页录入。</div>
-    <div v-else class="col" style="gap: 4px">
-      <label
-        v-for="o in candidates"
-        :key="o.id"
-        class="row"
-        style="gap: 8px; padding: 8px 6px; border-radius: 10px; background: var(--card-2); cursor: pointer"
-      >
-        <input
-          type="checkbox"
-          :checked="selected.includes(o.id)"
-          :disabled="!selected.includes(o.id) && selected.length >= MAX_SELECT"
-          @change="toggle(o.id)"
-        />
-        <span class="plat">
-          <span class="dot" :style="{ background: platOf(o.platform).color }">{{ platOf(o.platform).short }}</span>
-        </span>
-        <span class="grow nowrap" style="font-size: 13.5px">
-          {{ o.originText || '—' }} → {{ o.destText || '—' }}
-          <span v-if="o.departTime" class="muted">· {{ o.departTime }}</span>
-          <span class="muted">· {{ o.passengers }}人</span>
-        </span>
-        <span class="strong mono nowrap">¥{{ yuan(o.price) }}</span>
-      </label>
-    </div>
+    <template v-else>
+      <div class="row" style="gap: 6px">
+        <button class="btn sm" @click="selectAll">全选</button>
+        <button class="btn sm ghost" @click="clearSel">清空</button>
+        <span class="hint grow" style="text-align: right">勾得越多，路线矩阵算得越久</span>
+      </div>
+      <div class="col" style="gap: 4px">
+        <label
+          v-for="o in candidates"
+          :key="o.id"
+          class="row"
+          style="gap: 8px; padding: 8px 6px; border-radius: 10px; background: var(--card-2); cursor: pointer"
+        >
+          <input
+            type="checkbox"
+            :checked="selected.includes(o.id)"
+            :disabled="!selected.includes(o.id) && selected.length >= MAX_SELECT"
+            @change="toggle(o.id)"
+          />
+          <span class="plat">
+            <span class="dot" :style="{ background: platOf(o.platform).color }">{{ platOf(o.platform).short }}</span>
+          </span>
+          <span class="grow nowrap" style="font-size: 13.5px">
+            {{ o.originText || '—' }} → {{ o.destText || '—' }}
+            <span v-if="o.departTime" class="muted">· {{ o.departTime }}</span>
+            <span class="muted">· {{ o.passengers }}人</span>
+          </span>
+          <span class="strong mono nowrap">¥{{ yuan(o.price) }}</span>
+        </label>
+      </div>
+    </template>
 
     <button class="btn primary block" :disabled="computing || !selected.length || !tripReady" @click="run">
-      {{ computing ? '正在算路线…' : '🧩 计算最优凑单组合' }}
+      {{ computing ? '正在求解…' : '🧩 求解最优凑单方案' }}
     </button>
     <div v-if="computing && progress.total" class="progress"><i :style="{ width: pct + '%' }"></i></div>
-    <div v-if="computing && progress.total" class="hint" style="text-align: center">
-      路线计算 {{ progress.done }} / {{ progress.total }}
-    </div>
+    <div v-if="computing && progress.total" class="hint" style="text-align: center">{{ progressText }}</div>
   </div>
 
   <div v-if="error" class="notice err">{{ error }}</div>
 
-  <template v-if="results.length">
+  <template v-if="results && results.plans.length">
     <div class="card-title" style="padding: 0 2px">
-      <h2>推荐组合（按净赚排序）</h2>
-      <span class="sub">共 {{ results.length }} 个组合</span>
+      <h2>推荐方案（按{{ objectiveLabel }}排序）</h2>
+      <span class="sub">
+        共 {{ results.plans.length }} 个 · {{ results.stats.mode === 'beam' ? '启发式搜索' : '精确枚举' }}
+      </span>
     </div>
 
-    <div v-for="(item, ri) in results" :key="ri" class="card col">
+    <div v-for="(item, ri) in results.plans" :key="ri" class="card col">
       <div class="row-between">
         <div class="row">
           <span class="pill" :class="item.combo.verdict">
             {{ ri === 0 ? '🏆 最优' : `#${ri + 1}` }} · {{ VERDICT_META[item.combo.verdict].label }}
           </span>
         </div>
-        <span class="tiny muted">共 {{ item.combo.pax }} 位乘客</span>
+        <span class="tiny muted">{{ item.combo.ordersCount }} 单 · 共 {{ item.combo.pax }} 位乘客</span>
       </div>
 
       <div class="row-wrap">
@@ -188,14 +297,6 @@ const pct = computed(() => (progress.value.total ? Math.round((progress.value.do
         车费 {{ yuan(item.combo.priceSum) }} − 服务费 {{ yuan(item.combo.feeSum) }} − 电费 {{ yuan(item.combo.elecFull) }}<template v-if="item.combo.hwSelf"> − 高速自付 {{ yuan(item.combo.hwSelf) }}</template><template v-if="item.combo.returnCost"> − 返程空驶 {{ yuan(item.combo.returnCost) }}</template> = {{ yuan(item.combo.netFull) }}
       </div>
 
-      <div v-if="item.combo.lateList.length" class="notice">
-        有订单预计会晚到：
-        <template v-for="(l, li) in item.combo.lateList" :key="li">
-          {{ li ? '、' : '' }}{{ l.idx + 1 }}号单晚 {{ l.late }} 分
-        </template>
-        （宽容 {{ state.settings.timeWindowMin }} 分钟）
-      </div>
-
       <div class="divider"></div>
       <div class="field-label">建议接送顺序</div>
       <div class="step-list">
@@ -218,11 +319,24 @@ const pct = computed(() => (progress.value.total ? Math.round((progress.value.do
               {{ s.type === 'pickup' ? item.orders[s.idx].originText : item.orders[s.idx].destText }}
               <span class="muted">· 约 {{ etaText(s.etaMin) }} 到</span>
               <span v-if="s.waitMin" class="muted"> · 等 {{ s.waitMin }} 分</span>
-              <span v-if="s.lateMin" style="color: var(--warn)"> · 晚到 {{ s.lateMin }} 分</span>
             </span>
           </template>
         </div>
       </div>
     </div>
   </template>
+
+  <div v-if="results && (results.excluded.length || otherCount)" class="card col">
+    <div class="card-title"><h2>未入选订单</h2></div>
+    <div v-for="e in results.excluded" :key="e.idx" class="row" style="gap: 8px; font-size: 13px">
+      <span class="pill bad">{{ e.idx + 1 }}号单</span>
+      <span class="grow">
+        {{ results.snap[e.idx]?.originText }}→{{ results.snap[e.idx]?.destText }}
+        <span class="muted">：{{ e.reason }}</span>
+      </span>
+    </div>
+    <div v-if="otherCount" class="hint">
+      其余 {{ otherCount }} 单未进入推荐方案（受接单数 / 利润 / 里程 / 绕路 / 时间窗约束，或加入后不是最优）。
+    </div>
+  </div>
 </template>

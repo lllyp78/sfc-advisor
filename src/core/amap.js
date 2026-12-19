@@ -112,5 +112,38 @@ export function createAmapRouter(key, { fetchImpl, sleepImpl, minIntervalMs = DE
       }
       throw new Error('高德路线规划失败：没有返回可用路线');
     },
+    /**
+     * 距离测量（一对多）：一次请求算多个起点 → 同一个终点的驾车距离+时长（v3/distance, type=1）。
+     * 用于多单凑单的距离矩阵：N 个点只要 N 次请求（逐段算要 N² 次）。单次最多 50 个起点（超过自动分批）。
+     * 返回与 origins 等长、同序的数组 [{ distanceKm, durationMin, source:'amap' }]。
+     */
+    async distances(dest, origins) {
+      const out = new Array(origins.length);
+      const CHUNK = 50;
+      for (let start = 0; start < origins.length; start += CHUNK) {
+        const chunk = origins.slice(start, start + CHUNK);
+        const originsParam = chunk.map((o) => `${o.lng},${o.lat}`).join('|');
+        const url =
+          `${BASE}/v3/distance?key=${encodeURIComponent(key)}` +
+          `&origins=${encodeURIComponent(originsParam)}&destination=${dest.lng},${dest.lat}&type=1`;
+        const data = await getJson(url);
+        if (data.status !== '1') throw new Error(bizError('高德距离测量失败', data));
+        const results = Array.isArray(data.results) ? data.results : [];
+        for (const r of results) {
+          const idx = Number(r.origin_id) - 1;
+          if (idx >= 0 && idx < chunk.length) {
+            out[start + idx] = {
+              distanceKm: Math.round(Number(r.distance) / 100) / 10,
+              durationMin: Math.max(1, Math.round(Number(r.duration) / 60)),
+              source: 'amap',
+            };
+          }
+        }
+        for (let k = start; k < start + chunk.length; k++) {
+          if (!out[k]) throw new Error('高德距离测量返回不完整');
+        }
+      }
+      return out;
+    },
   };
 }

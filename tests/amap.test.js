@@ -216,3 +216,111 @@ describe('createRouter：高德模式本地缓存（省配额）', () => {
     expect(storage.getItem('sfc-advisor-route-cache-v1')).toBeNull();
   });
 });
+
+describe('distances（一对多距离测量，v3/distance）', () => {
+  it('解析 origin_id 并保持与 origins 同序；URL 带多个起点和 type=1', async () => {
+    const fetchImpl = vi.fn(async (url) => {
+      expect(url).toContain('/v3/distance');
+      expect(url).toContain('type=1');
+      expect(url).toContain('destination=118.8,32');
+      expect(decodeURIComponent(url)).toContain('origins=120,30|121,31');
+      return jsonRes({
+        status: '1',
+        results: [
+          { origin_id: '2', dest_id: '1', distance: '20000', duration: '1200' },
+          { origin_id: '1', dest_id: '1', distance: '10000', duration: '600' },
+        ],
+      });
+    });
+    const r = mk(fetchImpl);
+    const legs = await r.distances({ lng: 118.8, lat: 32 }, [{ lng: 120, lat: 30 }, { lng: 121, lat: 31 }]);
+    expect(legs[0]).toEqual({ distanceKm: 10, durationMin: 10, source: 'amap' });
+    expect(legs[1]).toEqual({ distanceKm: 20, durationMin: 20, source: 'amap' });
+  });
+
+  it('返回不完整 → 抛错', async () => {
+    const r = mk(async () => jsonRes({ status: '1', results: [{ origin_id: '1', distance: '100', duration: '60' }] }));
+    await expect(r.distances({ lng: 1, lat: 2 }, [{ lng: 3, lat: 4 }, { lng: 5, lat: 6 }])).rejects.toThrow(/不完整/);
+  });
+
+  it('超过 50 个起点自动分批请求', async () => {
+    const fetchImpl = vi.fn(async (url) => {
+      const m = decodeURIComponent(url).match(/origins=([^&]+)/);
+      const n = m[1].split('|').length;
+      expect(n).toBeLessThanOrEqual(50);
+      return jsonRes({
+        status: '1',
+        results: Array.from({ length: n }, (_, k) => ({ origin_id: String(k + 1), distance: '5000', duration: '300' })),
+      });
+    });
+    const r = mk(fetchImpl);
+    const origins = Array.from({ length: 120 }, (_, i) => ({ lng: 120 + i * 0.01, lat: 30 }));
+    const legs = await r.distances({ lng: 118, lat: 32 }, origins);
+    expect(fetchImpl).toHaveBeenCalledTimes(3); // 50 + 50 + 20
+    expect(legs.length).toBe(120);
+    expect(legs.every((l) => l && l.distanceKm === 5)).toBe(true);
+  });
+});
+
+describe('createRouter.buildMatrix', () => {
+  function memStorage() {
+    const data = new Map();
+    return { getItem: (k) => (data.has(k) ? data.get(k) : null), setItem: (k, v) => data.set(k, String(v)), removeItem: (k) => data.delete(k) };
+  }
+
+  it('估算模式：所有点对都有值，对角线为 0', async () => {
+    const r = createRouter({ amapKey: '', routeFactor: 1.3 });
+    const pts = [{ lng: 120.15, lat: 30.27 }, { lng: 118.79, lat: 32.06 }, { lng: 120.08, lat: 30.89 }];
+    const calls = [];
+    const mat = await r.buildMatrix(pts, (d, t) => calls.push([d, t]));
+    expect(mat.length).toBe(3);
+    expect(mat[0][0]).toEqual({ distanceKm: 0, durationMin: 0, source: 'estimate' });
+    expect(mat[0][1].distanceKm).toBeGreaterThan(100);
+    expect(mat[1][0].distanceKm).toBeGreaterThan(100);
+    expect(mat[0][2].distanceKm).toBeGreaterThan(0);
+    expect(calls.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('高德模式：每个终点只发 1 次一对多请求（N 个点 ≤ N 次，而不是 N²），同坐标对不请求', async () => {
+    const storage = memStorage();
+    const fetchImpl = vi.fn(async (url) => {
+      const m = decodeURIComponent(url).match(/origins=([^&]+)/);
+      const n = m[1].split('|').length;
+      return jsonRes({
+        status: '1',
+        results: Array.from({ length: n }, (_, k) => ({ origin_id: String(k + 1), distance: '10000', duration: '600' })),
+      });
+    });
+    const r = createRouter({ amapKey: KEY }, { storage, amapDeps: { fetchImpl, sleepImpl: noSleep, minIntervalMs: 0 } });
+    // p0 与 p2 同坐标
+    const pts = [{ lng: 120, lat: 30 }, { lng: 121, lat: 31 }, { lng: 120, lat: 30 }, { lng: 122, lat: 32 }];
+    const prog = [];
+    const mat = await r.buildMatrix(pts, (d, t) => prog.push([d, t]));
+    // 4 个点：每个终点最多 1 次请求（少掉同坐标对）→ 4 次；逐段算要 12 次
+    expect(fetchImpl).toHaveBeenCalledTimes(4);
+    expect(prog[prog.length - 1]).toEqual([4, 4]);
+    // 同坐标 → 0 且没发请求
+    expect(mat[0][2]).toEqual({ distanceKm: 0, durationMin: 0, source: 'amap' });
+    expect(mat[2][0].distanceKm).toBe(0);
+    // 其他点对都填上了
+    for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) expect(mat[i][j]).toBeTruthy();
+    expect(mat[0][1]).toEqual({ distanceKm: 10, durationMin: 10, source: 'amap' });
+    expect(mat[3][1].distanceKm).toBe(10);
+  });
+
+  it('第二次 buildMatrix 命中内存缓存：不再发请求', async () => {
+    const storage = memStorage();
+    const fetchImpl = vi.fn(async (url) => {
+      const m = decodeURIComponent(url).match(/origins=([^&]+)/);
+      const n = m[1].split('|').length;
+      return jsonRes({ status: '1', results: Array.from({ length: n }, (_, k) => ({ origin_id: String(k + 1), distance: '10000', duration: '600' })) });
+    });
+    const r = createRouter({ amapKey: KEY }, { storage, amapDeps: { fetchImpl, sleepImpl: noSleep, minIntervalMs: 0 } });
+    const pts = [{ lng: 120, lat: 30 }, { lng: 121, lat: 31 }, { lng: 122, lat: 32 }];
+    await r.buildMatrix(pts);
+    const n1 = fetchImpl.mock.calls.length;
+    expect(n1).toBe(3);
+    await r.buildMatrix(pts);
+    expect(fetchImpl.mock.calls.length).toBe(n1);
+  });
+});

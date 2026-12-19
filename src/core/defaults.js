@@ -38,6 +38,13 @@ export const DEFAULT_SETTINGS = {
   seats: 3,
   routeFactor: 1.3,
   timeWindowMin: 30,
+  // ---- 组合约束（凑单页「本趟约束」面板，存这里以便下次打开还在）----
+  maxOrders: 3, // 本趟最多接几单；0 = 不限（仍受座位数限制）
+  minProfit: 0, // 最少总净利（元）
+  maxTotalKm: 0, // 最大总里程（km）；0 = 不限
+  latestArrival: '', // 最晚到达终点时间 "HH:mm"；空 = 不限
+  objective: 'net', // 目标函数：net 净赚优先 / hourly 时薪优先 / perKm 每公里优先
+  avoidDriverToll: false, // 不接需要车主承担（含平摊）高速费的单
   amapKey: '',
   vision: { endpoint: '', apiKey: '', model: '' },
 };
@@ -57,9 +64,11 @@ export function mergeSettings(saved) {
     const v = s.platforms?.[key]?.feeRate;
     if (typeof v === 'number' && Number.isFinite(v)) platforms[key] = { feeRate: v };
   }
+  const objective = ['net', 'hourly', 'perKm'].includes(s.objective) ? s.objective : DEFAULT_SETTINGS.objective;
   return {
     ...DEFAULT_SETTINGS,
     ...s,
+    objective,
     platforms,
     vision: { ...DEFAULT_SETTINGS.vision, ...(s.vision || {}) },
   };

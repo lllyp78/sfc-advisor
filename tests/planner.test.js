@@ -1,0 +1,312 @@
+import { describe, it, expect } from 'vitest';
+import { planCombos, readConstraints, enumerateSequences, BEAM_WIDTH } from '../src/core/planner.js';
+import { mergeSettings, DEFAULT_SETTINGS } from '../src/core/defaults.js';
+
+/**
+ * 造一个 2D 平面世界（单位 km；1km = 1 分钟 → 60km/h）：
+ * 行程起点 S=(0,0)，行程终点 E=(100,0)。
+ * orders[i] 的坐标 [px, py, dx, dy]。
+ */
+function makeWorld(orders, baseSettings = {}) {
+  const coords = [[0, 0], [100, 0]];
+  for (const o of orders) coords.push([o.px, o.py], [o.dx, o.dy]);
+  const dist = (i, j) => Math.hypot(coords[i][0] - coords[j][0], coords[i][1] - coords[j][1]);
+  const getLeg = (a, b) => ({ distanceKm: dist(a, b), durationMin: dist(a, b) });
+  const settings = mergeSettings({ ...DEFAULT_SETTINGS, seats: 3, maxDetourKm: 15, minHourly: 30, minProfit: 0, maxTotalKm: 0, maxOrders: 3, latestArrival: '', objective: 'net', avoidDriverToll: false, timeWindowMin: 30, ...baseSettings });
+  const norm = orders.map((o) => ({ platform: 'didi', price: 50, passengers: 1, departTime: '', highwayFee: 0, highwayBy: 'passenger', ...o }));
+  return { orders: norm, getLeg, settings };
+}
+
+const A = { px: 10, py: 0, dx: 60, dy: 0, price: 50 }; // 顺路 100km 净赚 33
+const B = { px: 55, py: 0, dx: 95, dy: 0, price: 45 }; // 顺路 100km 净赚 28.5
+const F = { px: 50, py: 30, dx: 50, dy: 30, price: 30 }; // 单跑绕路 16.6km
+
+describe('readConstraints', () => {
+  it('默认值来自 DEFAULT_SETTINGS', () => {
+    const c = readConstraints(mergeSettings(DEFAULT_SETTINGS));
+    expect(c.seats).toBe(3);
+    expect(c.maxOrders).toBe(3);
+    expect(c.minProfit).toBe(0);
+    expect(c.maxTotalKm).toBe(0);
+    expect(c.objective).toBe('net');
+    expect(c.avoidDriverToll).toBe(false);
+  });
+  it('0 是合法值（maxOrders=0 表示不限），空串回退默认', () => {
+    expect(readConstraints({ maxOrders: 0 }).maxOrders).toBe(0);
+    expect(readConstraints({ maxOrders: '' }).maxOrders).toBe(3);
+    expect(readConstraints({ maxOrders: '2' }).maxOrders).toBe(2);
+    expect(readConstraints({ seats: 0 }).seats).toBe(3);
+    expect(readConstraints({ objective: 'hourly' }).objective).toBe('hourly');
+    expect(readConstraints({ objective: 'xxx' }).objective).toBe('net');
+    expect(readConstraints({ latestArrival: '23:30' }).latestArrival).toBe('23:30');
+    expect(readConstraints({ latestArrival: 'xx' }).latestArrival).toBe('');
+  });
+});
+
+describe('enumerateSequences', () => {
+  it('2 单 1 人 3 座 → 6 种合法序列', () => {
+    expect(enumerateSequences([0, 1], () => 1, 3).length).toBe(6);
+  });
+  it('3 单 1 人 3 座 → 90 种', () => {
+    expect(enumerateSequences([0, 1, 2], () => 1, 3).length).toBe(90);
+  });
+  it('每个乘客先上后下', () => {
+    for (const seq of enumerateSequences([0, 1, 2], () => 1, 3)) {
+      for (const g of [0, 1, 2]) {
+        const p = seq.findIndex((e) => e.gIdx === g && e.type === 'pickup');
+        const d = seq.findIndex((e) => e.gIdx === g && e.type === 'dropoff');
+        expect(p).toBeGreaterThanOrEqual(0);
+        expect(p).toBeLessThan(d);
+      }
+    }
+  });
+});
+
+describe('planCombos 精确路径（≤8 单）', () => {
+  it('两单顺路：最优组合是两单一起，顺序 接A→接B→送A→送B，数值与旧优化器一致', () => {
+    const w = makeWorld([A, B]);
+    const r = planCombos({ trip: { departTime: '' }, orders: w.orders, getLeg: w.getLeg, settings: w.settings });
+    expect(r.stats.mode).toBe('exact');
+    expect(r.plans.length).toBe(3); // A / B / A+B
+    const best = r.plans[0];
+    expect(best.orderIdxs).toEqual([0, 1]);
+    expect(best.totalKm).toBeCloseTo(100, 1);
+    expect(best.detourKm).toBeCloseTo(0, 1);
+    expect(best.totalTimeMin).toBe(100);
+    expect(best.priceSum).toBe(95);
+    expect(best.feeSum).toBe(9.5);
+    expect(best.elecFull).toBe(12);
+    expect(best.netFull).toBe(73.5);
+    expect(best.netIncremental).toBe(85.5); // 95-9.5-0
+    expect(best.hourly).toBeCloseTo(44.1, 1);
+    const seq = best.stops.filter((s) => s.type !== 'end').map((s) => `${s.type}:${s.idx}`);
+    expect(seq).toEqual(['pickup:0', 'pickup:1', 'dropoff:0', 'dropoff:1']);
+    expect(best.stops[best.stops.length - 1].type).toBe('end');
+    expect(best.verdict).toBe('good');
+  });
+
+  it('单跑结果与旧定价口径一致：A 单 netFull=33、netIncremental=45、时薪 19.8', () => {
+    const w = makeWorld([A]);
+    const r = planCombos({ trip: { departTime: '' }, orders: w.orders, getLeg: w.getLeg, settings: w.settings });
+    expect(r.plans.length).toBe(1);
+    const p = r.plans[0];
+    expect(p.netFull).toBeCloseTo(33, 1);
+    expect(p.netIncremental).toBeCloseTo(45, 1);
+    expect(p.totalTimeMin).toBe(100);
+    expect(p.hourly).toBeCloseTo(19.8, 1);
+    expect(p.verdict).toBe('fair'); // 时薪 19.8 < 30
+  });
+
+  it('maxOrders=1 → 只能单选', () => {
+    const w = makeWorld([A, B], { maxOrders: 1 });
+    const r = planCombos({ trip: { departTime: '' }, orders: w.orders, getLeg: w.getLeg, settings: w.settings });
+    expect(r.plans.length).toBe(2);
+    expect(r.plans.every((p) => p.orderIdxs.length === 1)).toBe(true);
+    expect(r.plans[0].orderIdxs).toEqual([0]); // A 33 > B 28.5
+  });
+
+  it('minProfit=40 → 只留组合（73.5），单跑被过滤', () => {
+    const w = makeWorld([A, B], { minProfit: 40 });
+    const r = planCombos({ trip: { departTime: '' }, orders: w.orders, getLeg: w.getLeg, settings: w.settings });
+    expect(r.plans.length).toBe(1);
+    expect(r.plans[0].orderIdxs).toEqual([0, 1]);
+  });
+
+  it('单跑绕路超上限 → 排除并给出原因', () => {
+    const w = makeWorld([A, F]);
+    const r = planCombos({ trip: { departTime: '' }, orders: w.orders, getLeg: w.getLeg, settings: w.settings });
+    expect(r.plans.every((p) => !p.orderIdxs.includes(1))).toBe(true);
+    const ex = r.excluded.find((e) => e.idx === 1);
+    expect(ex).toBeTruthy();
+    expect(ex.reason).toContain('绕路');
+    expect(r.stats.feasible).toBe(1);
+  });
+
+  it('maxTotalKm：总里程超上限全部排除', () => {
+    const w = makeWorld([A], { maxTotalKm: 90 });
+    const r = planCombos({ trip: { departTime: '' }, orders: w.orders, getLeg: w.getLeg, settings: w.settings });
+    expect(r.plans.length).toBe(0);
+    expect(r.excluded[0].reason).toContain('总里程');
+  });
+
+  it('avoidDriverToll：车主承担/平摊的单被排除，乘客承担保留', () => {
+    const w = makeWorld([
+      { ...A, highwayFee: 50, highwayBy: 'driver' },
+      { ...B, highwayFee: 50, highwayBy: 'split' },
+      { ...A, price: 60, highwayFee: 50, highwayBy: 'passenger' },
+    ], { avoidDriverToll: true });
+    const r = planCombos({ trip: { departTime: '' }, orders: w.orders, getLeg: w.getLeg, settings: w.settings });
+    expect(r.excluded.map((e) => e.idx).sort()).toEqual([0, 1]);
+    expect(r.excluded[0].reason).toContain('高速费');
+    expect(r.plans.every((p) => !p.orderIdxs.includes(0) && !p.orderIdxs.includes(1))).toBe(true);
+    expect(r.plans.some((p) => p.orderIdxs.includes(2))).toBe(true);
+  });
+
+  it('不开启 avoidDriverToll 时车主承担的单正常参与（成本计入）', () => {
+    const w = makeWorld([{ ...A, highwayFee: 20, highwayBy: 'driver' }]);
+    const r = planCombos({ trip: { departTime: '' }, orders: w.orders, getLeg: w.getLeg, settings: w.settings });
+    expect(r.plans.length).toBe(1);
+    expect(r.plans[0].hwSelf).toBe(20);
+    expect(r.plans[0].netFull).toBeCloseTo(33 - 20, 1);
+  });
+
+  it('objective：net 优先 vs hourly 优先 排序不同', () => {
+    // P1：净赚高但等待久（时薪低）；P2：净赚低但无等待（时薪高）
+    const P1 = { px: 0, py: 0, dx: 95, dy: 0, price: 105, departTime: '10:00' }; // 08:00 到点 → 等 120 分
+    const P2 = { px: 0, py: 0, dx: 95, dy: 0, price: 70, departTime: '' };
+    const wNet = makeWorld([P1, P2], { maxOrders: 1, objective: 'net' });
+    const rNet = planCombos({ trip: { departTime: '08:00' }, orders: wNet.orders, getLeg: wNet.getLeg, settings: wNet.settings });
+    expect(rNet.plans[0].orderIdxs).toEqual([0]); // P1 净赚 82.5 > 50
+    const wHour = makeWorld([P1, P2], { maxOrders: 1, objective: 'hourly' });
+    const rHour = planCombos({ trip: { departTime: '08:00' }, orders: wHour.orders, getLeg: wHour.getLeg, settings: wHour.settings });
+    expect(rHour.plans[0].orderIdxs).toEqual([1]); // P2 时薪 30 > 22.5
+    expect(rHour.plans[0].hourly).toBeGreaterThan(rHour.plans[1].hourly);
+  });
+
+  it('objective=perKm：按每公里净赚排序', () => {
+    const w = makeWorld([A, F], { objective: 'perKm', maxDetourKm: 30 });
+    const r = planCombos({ trip: { departTime: '' }, orders: w.orders, getLeg: w.getLeg, settings: w.settings });
+    for (let i = 1; i < r.plans.length; i++) {
+      expect(r.plans[i - 1].perKm).toBeGreaterThanOrEqual(r.plans[i].perKm);
+    }
+  });
+
+  it('latestArrival：最晚到达早于正常到达 → 全部排除并给原因', () => {
+    const w = makeWorld([A], { latestArrival: '09:00' }); // 08:00 出发，正常 09:40 到
+    const r = planCombos({ trip: { departTime: '08:00' }, orders: w.orders, getLeg: w.getLeg, settings: w.settings });
+    expect(r.plans.length).toBe(0);
+    expect(r.excluded[0].reason).toContain('最晚到达');
+  });
+
+  it('latestArrival：放宽到 10:00 → 可行；跨天（23:00 出发，最晚 01:00）也生效', () => {
+    const w = makeWorld([A], { latestArrival: '10:00' });
+    const r = planCombos({ trip: { departTime: '08:00' }, orders: w.orders, getLeg: w.getLeg, settings: w.settings });
+    expect(r.plans.length).toBe(1);
+
+    const w2 = makeWorld([A], { latestArrival: '01:00' }); // 23:00 出发 → 允许 120 分钟
+    const r2 = planCombos({ trip: { departTime: '23:00' }, orders: w2.orders, getLeg: w2.getLeg, settings: w2.settings });
+    expect(r2.plans.length).toBe(1); // 100 分钟 ≤ 120
+    const w3 = makeWorld([A], { latestArrival: '00:30' }); // 允许 90 分钟
+    const r3 = planCombos({ trip: { departTime: '23:00' }, orders: w3.orders, getLeg: w3.getLeg, settings: w3.settings });
+    expect(r3.plans.length).toBe(0);
+  });
+
+  it('组合里会晚到 → 该组合不可行（单跑可行）', () => {
+    const L1 = { px: 10, py: 30, dx: 15, dy: 30, price: 60, departTime: '' }; // 单跑绕路 26.7km（上限设 30）
+    const L2 = { px: 50, py: 0, dx: 60, dy: 0, price: 40, departTime: '09:05' };
+    const w = makeWorld([L1, L2], { maxDetourKm: 30, timeWindowMin: 10 });
+    const trip = { departTime: '08:00' };
+    // 单独 L2：到达 08:50，等 15 分钟 → 可行
+    const rSingle = planCombos({ trip, orders: [w.orders[1]], getLeg: (a, b) => w.getLeg(a, b), settings: w.settings });
+    expect(rSingle.plans.length).toBe(1);
+    // 两单一起：先接 L1 绕路后到 L2 上车点约 09:21 → 晚 16 分 > 宽容 10 → 组合不可行
+    const r = planCombos({ trip, orders: w.orders, getLeg: w.getLeg, settings: w.settings });
+    expect(r.plans.some((p) => p.orderIdxs.length === 2)).toBe(false);
+    expect(r.plans.some((p) => p.orderIdxs.join() === '0')).toBe(true);
+    expect(r.plans.some((p) => p.orderIdxs.join() === '1')).toBe(true);
+  });
+
+  it('晚到超宽容的单在预筛阶段被排除并给原因', () => {
+    const Late = { ...A, departTime: '07:00' }; // 08:10 到 → 晚 70 分 > 30
+    const w = makeWorld([Late]);
+    const r = planCombos({ trip: { departTime: '08:00' }, orders: w.orders, getLeg: w.getLeg, settings: w.settings });
+    expect(r.plans.length).toBe(0);
+    expect(r.excluded[0].reason).toContain('晚到');
+  });
+
+  it('人数超座位、未填价格 → 排除并给原因', () => {
+    const w = makeWorld([{ ...A, passengers: 4 }, { ...B, price: 0 }]);
+    const r = planCombos({ trip: { departTime: '' }, orders: w.orders, getLeg: w.getLeg, settings: w.settings });
+    expect(r.plans.length).toBe(0);
+    expect(r.excluded.find((e) => e.idx === 0).reason).toContain('座位');
+    expect(r.excluded.find((e) => e.idx === 1).reason).toContain('价格');
+  });
+
+  it('跨城保守口径：返程空驶扣基准里程电费', () => {
+    const w = makeWorld([A]);
+    const p1 = planCombos({ trip: { departTime: '' }, orders: w.orders, getLeg: w.getLeg, settings: w.settings }).plans[0];
+    const p2 = planCombos({ trip: { departTime: '' }, orders: w.orders, getLeg: w.getLeg, settings: w.settings, options: { conservativeReturn: true } }).plans[0];
+    expect(p1.netFull - p2.netFull).toBeCloseTo(100 * 0.12, 1);
+  });
+});
+
+describe('planCombos beam search（>8 单）', () => {
+  // 12 笔顺路单：沿 0→100 线分布，全部 detour=0
+  const positions = [5, 12, 20, 28, 35, 42, 50, 58, 66, 74, 82, 90];
+  const many = positions.map((x) => ({ px: x, py: 0, dx: Math.min(100, x + 8), dy: 0, price: 20 }));
+
+  it('12 单在 3 座 / 最多 3 单约束下：beam 模式，最优方案 3 单，约束全部满足', () => {
+    const w = makeWorld(many, { seats: 3, maxOrders: 3 });
+    const r = planCombos({ trip: { departTime: '' }, orders: w.orders, getLeg: w.getLeg, settings: w.settings });
+    expect(r.stats.mode).toBe('beam');
+    expect(r.stats.candidates).toBe(12);
+    expect(r.plans.length).toBeGreaterThan(0);
+    const best = r.plans[0];
+    expect(best.ordersCount).toBe(3);
+    expect(best.orderIdxs.length).toBe(3);
+    expect(best.netFull).toBeCloseTo(3 * 20 - 3 * 2 - 100 * 0.12, 1); // 60-6-12=42
+    for (const p of r.plans) {
+      expect(p.ordersCount).toBeLessThanOrEqual(3);
+      expect(p.pax).toBeLessThanOrEqual(3);
+      expect(p.detourKm).toBeLessThanOrEqual(15);
+      // 每个订单先上后下
+      for (const g of p.orderIdxs) {
+        const pick = p.stops.findIndex((s) => s.type === 'pickup' && s.idx === g);
+        const drop = p.stops.findIndex((s) => s.type === 'dropoff' && s.idx === g);
+        expect(pick).toBeGreaterThanOrEqual(0);
+        expect(pick).toBeLessThan(drop);
+      }
+      expect(p.stops[p.stops.length - 1].type).toBe('end');
+    }
+    for (let i = 1; i < r.plans.length; i++) {
+      expect(r.plans[i - 1].netFull).toBeGreaterThanOrEqual(r.plans[i].netFull);
+    }
+    // 订单集合不重复
+    const keys = r.plans.map((p) => p.orderIdxs.join(','));
+    expect(new Set(keys).size).toBe(keys.length);
+  });
+
+  it('maxOrders=2 → 最多 2 单', () => {
+    const w = makeWorld(many, { seats: 3, maxOrders: 2 });
+    const r = planCombos({ trip: { departTime: '' }, orders: w.orders, getLeg: w.getLeg, settings: w.settings });
+    expect(r.stats.mode).toBe('beam');
+    expect(r.plans.every((p) => p.orderIdxs.length <= 2)).toBe(true);
+    expect(r.plans[0].orderIdxs.length).toBe(2);
+  });
+
+  it('30 单也能在合理时间内算完，且可行性差的单被排除', () => {
+    const orders30 = Array.from({ length: 30 }, (_, i) => ({
+      px: 3 + i * 3,
+      py: 0,
+      dx: Math.min(99, 9 + i * 3),
+      dy: 0,
+      price: 15 + (i % 5) * 3,
+      passengers: 1,
+    }));
+    orders30.push({ px: 50, py: 40, dx: 50, dy: 40, price: 100 }); // 绕路大
+    orders30.push({ px: 50, py: 0, dx: 60, dy: 0, price: 0 }); // 没价格
+    const w = makeWorld(orders30, { seats: 3, maxOrders: 3 });
+    const t0 = Date.now();
+    const r = planCombos({ trip: { departTime: '' }, orders: w.orders, getLeg: w.getLeg, settings: w.settings });
+    const ms = Date.now() - t0;
+    expect(r.stats.mode).toBe('beam');
+    expect(r.plans.length).toBeGreaterThan(0);
+    expect(r.plans[0].ordersCount).toBe(3);
+    expect(r.excluded.some((e) => e.idx === 30 && e.reason.includes('绕路'))).toBe(true);
+    expect(r.excluded.some((e) => e.idx === 31 && e.reason.includes('价格'))).toBe(true);
+    expect(ms).toBeLessThan(3000);
+    console.log('[planner] 30 单求解耗时', ms, 'ms, plans:', r.plans.length);
+  });
+
+  it('minProfit 过滤在 beam 模式下也生效', () => {
+    const w = makeWorld(many, { seats: 3, maxOrders: 3, minProfit: 40 });
+    const r = planCombos({ trip: { departTime: '' }, orders: w.orders, getLeg: w.getLeg, settings: w.settings });
+    expect(r.plans.length).toBeGreaterThan(0);
+    expect(r.plans.every((p) => p.netFull >= 40)).toBe(true);
+    expect(r.plans.every((p) => p.orderIdxs.length === 3)).toBe(true);
+  });
+
+  it('BEAM_WIDTH 是正整数', () => {
+    expect(BEAM_WIDTH).toBeGreaterThanOrEqual(10);
+  });
+});
