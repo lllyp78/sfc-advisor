@@ -2,8 +2,11 @@
 import { parseOrderText } from './parser.js';
 
 const PROMPT = `你是顺风车订单截图解析器。请从图片中提取订单信息，只输出一个 JSON 对象，不要输出任何其他文字。
+规则：
+- 如果截图里有多笔订单（列表页），只提取最上面第一笔订单；所有字段必须来自同一笔订单，不要跨单拼凑。
+- platform 只有在截图里明确出现平台名称或 logo 时才填；看不出来就填 other，不要猜。
 字段：
-- platform: 平台，取值只能是 didi(滴滴) / dida(嘀嗒) / hello(哈啰) / gaode(高德) / other
+- platform: 平台：didi(滴滴) / dida(嘀嗒) / hello(哈啰) / gaode(高德) / other(看不出或不是以上平台)
 - origin: 出发地（尽量完整，如"广州市·黄子便利店"或"杭州市余杭区XX小区"）
 - dest: 目的地
 - departTime: 出发时间段开始时间，格式 HH:mm（24小时制；截图里"今天16:35-16:50"取 16:35；没有则空字符串）
@@ -12,7 +15,7 @@ const PROMPT = `你是顺风车订单截图解析器。请从图片中提取订�
 - seatType: 拼座类型：share(愿拼/拼座) / exclusive(独享) / 看不出来则空字符串
 - price: 乘客支付总价（数字，元；截图里"含平台奖51.42元"和"82.3元"取 82.3；"已支付 125.65元"取 125.65）
 - highwayFee: 高速费金额（数字，元；截图里只有"可以协商高速费/承担全部高速费"标签、没有金额就填 0）
-- highwayBy: 高速费谁出：passenger(乘客承担/"承担全部高速费") / driver(车主承担) / split(平摊) / negotiable("可以协商高速费") / 看不出来则 passenger
+- highwayBy: 高速费谁出：截图写"承担全部高速费"→passenger；写"可以协商高速费"→negotiable；写"平摊/均摊"→split；明确写车主/司机承担→driver；没有或看不出来→passenger
 - note: 其他有用信息（如"含平台奖50元""顺路度95%""已支付""可带宠物"等，简短）`;
 
 function fileToDataUrl(file) {

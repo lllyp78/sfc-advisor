@@ -113,7 +113,11 @@ npm run preview    # 本地预览构建产物（http://localhost:4173）
 ## 截图识别（可选）
 
 - **零成本推荐**：手机相册/输入法长按“提取文字”（系统识屏）→ 复制 → 评估页点「粘贴订单」→ 点“解析并填表”。解析器会尽量识别平台/起终点/时间/人数/车费/高速费，填进表单让你核对。
-- **视觉大模型直识图**：设置页填 OpenAI 兼容接口（地址、Key、模型名，例如硅基流动/通义/智谱等支持图片输入的模型），评估页点「截图识别」选图。注意浏览器直接调接口需要对方允许跨域（CORS），且按量计费。
+- **视觉大模型直识图**：设置页填 OpenAI 兼容接口（地址、Key、模型名），评估页点「截图识别」选图。识图提示词会：① 多笔订单列表只取最上面第一单、字段不跨单；② 截图里没有平台名称/logo 时 `platform` 填 other（不瞎猜，可在表单里手改）。
+  - 可选的免费/低价后端（浏览器直连需对方允许 CORS）：
+    - **本机开源模型**（免费、数据不出电脑、仅本机/家里局域网可用）：Ollama + `qwen2.5vl:7b`，API 地址 `http://localhost:11434/v1/chat/completions`、Key 随便填（如 `ollama`）、模型名 `qwen2.5vl:7b`。本机脚本 `D:\tools\start_ollama.bat`（必须带 `OLLAMA_LLM_LIBRARY=vulkan`，这台机 NVIDIA 驱动 560 跑 CUDA 会报 PTX 错误）。实测：单笔订单截图字段基本全对（约 10–35 秒/张），多笔列表截图容易串字段、单跑“承担全部高速费”偶有误读。
+    - 在线（已测 CORS 放行）：OpenRouter 免费视觉模型（`https://openrouter.ai/api/v1/chat/completions`，如 `nvidia/nemotron-3.5-super-vl:free`、`google/gemma-4-31b-it:free`）；硅基流动 `https://api.siliconflow.cn/v1/chat/completions`；魔搭 `https://api-inference.modelscope.cn/v1/chat/completions`；阿里云百炼 `https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions`；火山引擎、百度千帆。
+    - OpenCode Go 的 `deepseek-v4.1-flash` 实测识图最准（服务端直调），但 opencode.ai 不放行浏览器 CORS，要用它得经自己的服务器/Worker 中转（App 端不用改代码，填中转地址+口令+模型名即可）。
 
 ---
 

@@ -34,6 +34,10 @@
 11. 部署：仓库 `lllyp78/sfc-advisor` 的 main 分支 → GitHub Actions 自动发布到 Pages。提交前确认没有把高德 key、视觉 API key、测试数据写进仓库文件（key 只在用户浏览器 localStorage）。
 
 ## 最近更新记录
+- 2026-12-19 v0.2.2：识图提示词收紧（列表截图只取最上面第一单且字段不跨单；platform 看不到平台名称/logo 填 other 不猜；
+  highwayBy 明确“承担全部高速费”→passenger）。本机装了本地开源识图 Ollama + qwen2.5vl:7b（D:\tools\ollama，Vulkan 后端，
+  启动脚本 D:\tools\start_ollama.bat，API http://localhost:11434/v1/chat/completions，Key 任意，模型 qwen2.5vl:7b；
+  GitHub 直连被墙 → 用本机 Clash 代理 127.0.0.1:7897 + 16 线程分段下载 zip 并校验 sha256）。实测：单笔截图字段基本全对，列表截图会串单。
 - 2026-12-19 v0.2.1：按滴滴车主端截图（广深顺风车订单卡片）补齐字段——① `seatType` 愿拼/独享（独享只单独成单、不进组合搜索）；
   ② `departEnd` 出发时间段（`windowTiming` 抽到 pricing.js，单笔评估与 planner 共用；早于开始等待、晚于结束才算晚到）；
   ③ `highwayBy='negotiable'` 可协商高速费（按乘客承担、不计成本、不进 avoidDriverToll 排除）；「承担全部高速费」→ passenger；
