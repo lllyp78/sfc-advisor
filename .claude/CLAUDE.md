@@ -1,0 +1,45 @@
+# 顺风车参谋（sfc-advisor）— 项目级 AI 上下文
+
+## 项目类型
+手机优先的顺风车接单决策辅助 PWA（Vue 3 + Vite + VitePWA），纯前端、无后端、无数据库服务器。
+只做算账、凑单、记账；**不调用平台接口、不自动抢单、不抓平台数据**（合规红线，任何改动都不得引入）。
+在线地址：<https://lllyp78.github.io/sfc-advisor/>（GitHub 仓库 `lllyp78/sfc-advisor`，push main 自动部署）
+
+## 关键文件路径
+- `README.md` — 总说明、参数配置、高德 key 申请、已知限制
+- `docs/使用指南.md` / `docs/架构设计.md` — 使用操作 / 模块与算法
+- `src/core/` — 纯逻辑（无 Vue 依赖，必须有单测）：
+  `pricing.js` 单笔收益 · `optimizer.js` 凑单优化 · `parser.js` 文本解析 · `geo.js`/`cities.js` 估算路线 ·
+  `routing.js`/`amap.js` 路线抽象与高德适配（Web 服务 REST，串行限流队列 + 本地路线缓存） · `vision.js` 视觉识图 · `importUrl.js` 地址栏带参导入（?text=） · `stats.js` 统计 · `defaults.js` 默认值与 `num()`
+- `.github/workflows/deploy.yml` — push main 自动测试+构建+发布 GitHub Pages
+- `src/store.js` — 全局 reactive 状态、localStorage 持久化（键 `sfc-advisor-v1`）、评估/凑单/记录动作
+- `src/views/` — `EvaluateView.vue` / `CombineView.vue` / `RecordsView.vue` / `SettingsView.vue`
+- `src/components/` — `TripCard` `OrderCard` `OrderForm` `PlaceInput` `RecordEdit` `DailyBars`
+- `src/format.js` — 展示格式化与标签映射
+- `tests/` — vitest 单测 + `store.test.js` 集成测试
+- `scripts/gen_icons.py` — 生成 `public/icon-192.png` / `icon-512.png`
+
+## 重要规则
+1. 核心业务逻辑放 `src/core/` 纯函数，先在 `tests/` 写测试；`npx vitest run` 必须全绿。
+2. 设置数字统一走 `num(v, fallback)`（空串回退默认值；**0 是合法值，禁止 `||` 兜底**）。
+3. `optimizeCombos` 的 `orderIdxs` / `stops[].idx` 是传入 orders 的**全局下标**；CombineView 的 `results[].orders` 必须是完整已选快照。
+4. 地点文本→地点对象统一走 `ensureResolved` / `resolvePlaceText`；编辑订单一律清掉 `origin/dest` 重新解析。
+5. 不接受任何“调平台接口/自动抢单/爬订单大厅”的需求；订单数据来源只允许：粘贴文本、截图识图、手动录入。
+6. 手机优先布局（`max-width: 560px`，底部 tabbar，弹层底部弹出）；不引 UI 框架，纯 CSS 变量（含深色模式）。
+7. 改动后：`npx vitest run && npx vite build`；涉及 PWA/service worker 的浏览器验证要先清 SW/caches 再刷新。
+8. 文档同步：改了参数默认值或功能 → 更新 README 参数表与 `docs/使用指南.md`。
+9. 高德 key 只允许用户填在设置页（localStorage），**禁止写进源码/文档/提交**。高德是「Web服务」类型 key（不是 JS API）；个人 key 约 3 QPS，所有高德请求必须走 `amap.js` 的串行队列（不要绕过它并发 fetch）。
+10. 测试里高德适配用 `createAmapRouter(key, { fetchImpl, sleepImpl, minIntervalMs: 0 })` 注入假 fetch，不打真实接口。
+11. 部署：仓库 `lllyp78/sfc-advisor` 的 main 分支 → GitHub Actions 自动发布到 Pages。提交前确认没有把高德 key、视觉 API key、测试数据写进仓库文件（key 只在用户浏览器 localStorage）。
+
+## 最近更新记录
+- 2026-12-19 v0.1.2：快捷录入（合规减少手工操作）——① 粘贴弹层「从剪贴板读取」一键解析；② 地址栏 `?text=` 导入
+  （`importUrl.extractImportText/cleanImportUrl`，store 启动置 `pendingImport`，EvaluateView onMounted 消费并弹表单）；
+  ③ manifest `share_target`（GET）安卓分享面板“分享订单 → 顺风车参谋”；iPhone 用快捷指令拼同样链接（写进使用指南）。
+  部署：GitHub Pages + Actions 工作流，地址 https://lllyp78.github.io/sfc-advisor/ 。90 个测试全绿。
+- 2026-12-19 v0.1.1：高德适配从 JS API 改为 **Web 服务 REST API**（用户的 key 是 Web服务 类型；CORS 直连，无需 securityJsCode）；
+  实测 key 约 3 QPS → 加全局串行队列（最小间隔 360ms）+ 限流/网络重试 + 坐标/路线 localStorage 持久缓存；
+  同一点（<50m）路线短路为 0；设置页去掉安全密钥字段。浏览器实测真实路线（杭州东站→南京南站 271.8km/3h30m）与凑单矩阵通过。80 个测试全绿。
+- 2026-12-19 v0.1：初版。评估（增量/全程双口径 + 结论标签）、凑单（枚举子集 + 合法接送序列 + 时间窗/座位约束）、
+  记录（周/月统计 + 近 14 天柱状图 + 平台分布）、设置（参数/费率/高德/视觉模型/备份）、PWA 离线。
+  修复凑单单跑非首单时下标越界崩溃（快照改用完整已选列表，加回归测试）。64 个测试全绿。

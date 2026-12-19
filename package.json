@@ -1,0 +1,23 @@
+{
+  "name": "sfc-advisor",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "顺风车接单参谋：只做决策辅助（算账、凑单、记账），不碰任何平台接口",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "vue": "^3.5.48"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "^6.1.2",
+    "vite": "^8.4.4",
+    "vite-plugin-pwa": "^2.0.0",
+    "vitest": "^5.1.2"
+  }
+}

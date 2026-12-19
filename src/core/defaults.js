@@ -1,0 +1,66 @@
+// 平台列表与默认参数
+export const PLATFORMS = [
+  { key: 'didi', name: '滴滴', short: '滴', color: '#f97316' },
+  { key: 'dida', name: '嘀嗒', short: '嗒', color: '#16a34a' },
+  { key: 'hello', name: '哈啰', short: '哈', color: '#2563eb' },
+  { key: 'gaode', name: '高德', short: '高', color: '#0891b2' },
+  { key: 'other', name: '其他', short: '他', color: '#6b7280' },
+];
+
+export const PLATFORM_MAP = Object.fromEntries(PLATFORMS.map((p) => [p.key, p]));
+
+export function platformName(key) {
+  return PLATFORM_MAP[key]?.name || '其他';
+}
+
+/**
+ * 默认设置。说明：
+ * - costPerKm：电车每公里能耗成本（元），默认 0.12（青菜的车：每公里 1 毛多）
+ * - feeRate：平台服务费率（%）。各平台实际扣点不同、长途/短途也可能不同，
+ *   先给 10% 占位，后续按真实订单结算金额在设置页校准。
+ * - minHourly：目标时薪（元/小时），低于它标"时薪偏低"
+ * - maxDetourKm：可接受的最大绕路公里数
+ * - seats：可拼乘客位数（不含司机），按车辆核定载客调整
+ * - routeFactor：估算模式下 直线距离 → 驾驶距离 的放大系数
+ * - timeWindowMin：乘客约定时间与预计到达时间的宽容值（分钟）
+ */
+export const DEFAULT_SETTINGS = {
+  costPerKm: 0.12,
+  platforms: {
+    didi: { feeRate: 10 },
+    dida: { feeRate: 10 },
+    hello: { feeRate: 10 },
+    gaode: { feeRate: 10 },
+    other: { feeRate: 10 },
+  },
+  minHourly: 30,
+  maxDetourKm: 15,
+  seats: 3,
+  routeFactor: 1.3,
+  timeWindowMin: 30,
+  amapKey: '',
+  vision: { endpoint: '', apiKey: '', model: '' },
+};
+
+/** 安全取数字：空串 / null / 非数字 → 回退值（注意不能用 ||，0 是合法值） */
+export function num(v, fallback) {
+  if (v === '' || v === null || v === undefined) return fallback;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+/** 深合并默认设置（用户旧版本保存的数据缺字段时用默认值补齐） */
+export function mergeSettings(saved) {
+  const s = saved && typeof saved === 'object' ? saved : {};
+  const platforms = { ...DEFAULT_SETTINGS.platforms };
+  for (const key of Object.keys(platforms)) {
+    const v = s.platforms?.[key]?.feeRate;
+    if (typeof v === 'number' && Number.isFinite(v)) platforms[key] = { feeRate: v };
+  }
+  return {
+    ...DEFAULT_SETTINGS,
+    ...s,
+    platforms,
+    vision: { ...DEFAULT_SETTINGS.vision, ...(s.vision || {}) },
+  };
+}
