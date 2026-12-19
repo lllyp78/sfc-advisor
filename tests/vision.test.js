@@ -24,7 +24,7 @@ describe('normalizeVisionResult', () => {
       platform: 'dida', origin: ' 苏州 ', dest: '上海', departTime: '8:5', passengers: 2, price: '95.5', highwayFee: 30, highwayBy: 'split', note: '带行李',
     });
     expect(r).toEqual({
-      platform: 'dida', origin: '苏州', dest: '上海', departTime: '08:05', passengers: 2, price: 95.5, highwayFee: 30, highwayBy: 'split', note: '带行李',
+      platform: 'dida', origin: '苏州', dest: '上海', departTime: '08:05', departEnd: '', passengers: 2, seatType: null, price: 95.5, highwayFee: 30, highwayBy: 'split', note: '带行李',
     });
   });
   it('平台给中文时回退到 parser 识别', () => {
@@ -40,5 +40,28 @@ describe('normalizeVisionResult', () => {
   });
   it('非对象输入返回空结构', () => {
     expect(normalizeVisionResult(null).origin).toBe('');
+  });
+});
+
+describe('normalizeVisionResult 新字段（时间段 / 愿拼独享 / 可协商）', () => {
+  it('departTime 里带时间段 → 拆成 departTime + departEnd', () => {
+    const r = normalizeVisionResult({ departTime: '16:35-16:50' });
+    expect(r.departTime).toBe('16:35');
+    expect(r.departEnd).toBe('16:50');
+  });
+  it('单独的 departEnd 字段', () => {
+    const r = normalizeVisionResult({ departTime: '16:35', departEnd: '16:50' });
+    expect(r.departTime).toBe('16:35');
+    expect(r.departEnd).toBe('16:50');
+  });
+  it('seatType：英文/中文都认', () => {
+    expect(normalizeVisionResult({ seatType: 'exclusive' }).seatType).toBe('exclusive');
+    expect(normalizeVisionResult({ seatType: 'share' }).seatType).toBe('share');
+    expect(normalizeVisionResult({ seatType: '独享' }).seatType).toBe('exclusive');
+    expect(normalizeVisionResult({ seatType: '愿拼' }).seatType).toBe('share');
+    expect(normalizeVisionResult({ seatType: '不知道' }).seatType).toBeNull();
+  });
+  it('highwayBy negotiable', () => {
+    expect(normalizeVisionResult({ highwayBy: 'negotiable' }).highwayBy).toBe('negotiable');
   });
 });

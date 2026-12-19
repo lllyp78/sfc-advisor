@@ -34,6 +34,11 @@
 11. 部署：仓库 `lllyp78/sfc-advisor` 的 main 分支 → GitHub Actions 自动发布到 Pages。提交前确认没有把高德 key、视觉 API key、测试数据写进仓库文件（key 只在用户浏览器 localStorage）。
 
 ## 最近更新记录
+- 2026-12-19 v0.2.1：按滴滴车主端截图（广深顺风车订单卡片）补齐字段——① `seatType` 愿拼/独享（独享只单独成单、不进组合搜索）；
+  ② `departEnd` 出发时间段（`windowTiming` 抽到 pricing.js，单笔评估与 planner 共用；早于开始等待、晚于结束才算晚到）；
+  ③ `highwayBy='negotiable'` 可协商高速费（按乘客承担、不计成本、不进 avoidDriverToll 排除）；「承担全部高速费」→ passenger；
+  ④ parser 支持 `1人愿拼/2人独享`、`16:35-16:50`、`含平台奖xx元`（价格匹配前先剔除标签短语）、`xx%顺路`；vision prompt 增加 seatType/departEnd/negotiable。
+  OrderForm 加拼座类型/到（可选）/可协商；OrderCard/CombineView 显示独享/愿拼/时间段。146 个测试全绿。
 - 2026-12-19 v0.2.0：凑单 2.0「多单决策求解器」——候选 30 单；`planner.js`（≤8 单精确枚举 / >8 单 beam search 宽度 40）；
   本趟约束：最多接单数、最少总利润、最大总里程、最晚到达终点、排序目标（净赚/时薪/每公里）、不接需车主出高速费的单；
   未入选订单给原因；建议接送顺序（含等待/ETA）随方案输出。

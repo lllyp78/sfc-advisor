@@ -16,7 +16,9 @@ const draft = reactive({
   destText: '',
   dest: null,
   departTime: '',
+  departEnd: '',
   passengers: 1,
+  seatType: '',
   price: '',
   highwayFee: '',
   highwayBy: 'passenger',
@@ -36,7 +38,9 @@ function save() {
     originText: draft.originText.trim(),
     destText: draft.destText.trim(),
     departTime: draft.departTime || '',
+    departEnd: draft.departEnd || '',
     passengers: Math.min(4, Math.max(1, Number(draft.passengers) || 1)),
+    seatType: ['share', 'exclusive'].includes(draft.seatType) ? draft.seatType : '',
     price: Number(draft.price) || 0,
     highwayFee: Number(draft.highwayFee) || 0,
     highwayBy: draft.highwayBy || 'passenger',
@@ -91,9 +95,13 @@ function save() {
       </div>
 
       <div class="row">
-        <div class="field" style="max-width: 130px">
+        <div class="field" style="max-width: 112px">
           <label>出发时间</label>
           <input class="input" type="time" v-model="draft.departTime" />
+        </div>
+        <div class="field" style="max-width: 112px">
+          <label>到（可选）</label>
+          <input class="input" type="time" v-model="draft.departEnd" />
         </div>
         <div class="field">
           <label>乘客人数</label>
@@ -108,6 +116,15 @@ function save() {
               {{ n }}人
             </button>
           </div>
+        </div>
+      </div>
+
+      <div class="field">
+        <span class="field-label">拼座类型</span>
+        <div class="seg">
+          <button class="seg-btn" :class="{ active: draft.seatType === 'share' }" @click="draft.seatType = 'share'">愿拼（可拼座）</button>
+          <button class="seg-btn" :class="{ active: draft.seatType === 'exclusive' }" @click="draft.seatType = 'exclusive'">独享（不能拼）</button>
+          <button class="seg-btn" :class="{ active: !draft.seatType }" @click="draft.seatType = ''">未指定</button>
         </div>
       </div>
 
@@ -126,6 +143,7 @@ function save() {
         <span class="field-label">高速费谁出</span>
         <div class="seg">
           <button class="seg-btn" :class="{ active: draft.highwayBy === 'passenger' }" @click="draft.highwayBy = 'passenger'">乘客承担</button>
+          <button class="seg-btn" :class="{ active: draft.highwayBy === 'negotiable' }" @click="draft.highwayBy = 'negotiable'">可协商</button>
           <button class="seg-btn" :class="{ active: draft.highwayBy === 'split' }" @click="draft.highwayBy = 'split'">平摊</button>
           <button class="seg-btn" :class="{ active: draft.highwayBy === 'driver' }" @click="draft.highwayBy = 'driver'">车主承担</button>
         </div>

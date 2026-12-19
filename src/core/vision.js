@@ -4,14 +4,16 @@ import { parseOrderText } from './parser.js';
 const PROMPT = `你是顺风车订单截图解析器。请从图片中提取订单信息，只输出一个 JSON 对象，不要输出任何其他文字。
 字段：
 - platform: 平台，取值只能是 didi(滴滴) / dida(嘀嗒) / hello(哈啰) / gaode(高德) / other
-- origin: 出发地（尽量完整，如"杭州市余杭区XX小区"）
+- origin: 出发地（尽量完整，如"广州市·黄子便利店"或"杭州市余杭区XX小区"）
 - dest: 目的地
-- departTime: 出发时间，格式 HH:mm（24小时制，没有则空字符串）
-- passengers: 乘客人数（整数，没有则 1）
-- price: 乘客支付金额（数字，元）
-- highwayFee: 高速费（数字，元，没有则 0）
-- highwayBy: 高速费谁出：passenger(乘客) / driver(车主) / split(平摊) / 未知则 passenger
-- note: 其他有用信息（如"独享""可带宠物"等，简短）`;
+- departTime: 出发时间段开始时间，格式 HH:mm（24小时制；截图里"今天16:35-16:50"取 16:35；没有则空字符串）
+- departEnd: 出发时间段结束时间，格式 HH:mm（"今天16:35-16:50"取 16:50；只有单个时间则空字符串）
+- passengers: 乘客人数（整数；"1人愿拼"=1，"2人独享"=2；没有则 1）
+- seatType: 拼座类型：share(愿拼/拼座) / exclusive(独享) / 看不出来则空字符串
+- price: 乘客支付总价（数字，元；截图里"含平台奖51.42元"和"82.3元"取 82.3；"已支付 125.65元"取 125.65）
+- highwayFee: 高速费金额（数字，元；截图里只有"可以协商高速费/承担全部高速费"标签、没有金额就填 0）
+- highwayBy: 高速费谁出：passenger(乘客承担/"承担全部高速费") / driver(车主承担) / split(平摊) / negotiable("可以协商高速费") / 看不出来则 passenger
+- note: 其他有用信息（如"含平台奖50元""顺路度95%""已支付""可带宠物"等，简短）`;
 
 function fileToDataUrl(file) {
   return new Promise((resolve, reject) => {
@@ -39,11 +41,21 @@ export function extractJson(text) {
   }
 }
 
+/** "H:mm" / "HH:mm" → "HH:mm"；非法返回 '' */
+function normHm(v) {
+  const m = String(v || '').match(/(\d{1,2})[:：](\d{1,2})/);
+  if (!m) return '';
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  if (h > 23 || min > 59) return '';
+  return `${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
+}
+
 /** 把模型返回的字段规整成与 parseOrderText 相同结构 */
 export function normalizeVisionResult(obj) {
   const out = {
-    platform: null, origin: '', dest: '', departTime: '', passengers: null,
-    price: null, highwayFee: null, highwayBy: null, note: '',
+    platform: null, origin: '', dest: '', departTime: '', departEnd: '', passengers: null,
+    seatType: null, price: null, highwayFee: null, highwayBy: null, note: '',
   };
   if (!obj || typeof obj !== 'object') return out;
   const p = String(obj.platform || '').toLowerCase();
@@ -54,18 +66,28 @@ export function normalizeVisionResult(obj) {
   }
   out.origin = String(obj.origin || '').trim();
   out.dest = String(obj.dest || '').trim();
-  const tm = String(obj.departTime || '').match(/(\d{1,2})[:：](\d{1,2})/);
-  if (tm && Number(tm[1]) <= 23 && Number(tm[2]) <= 59) {
-    out.departTime = `${String(Number(tm[1])).padStart(2, '0')}:${String(Number(tm[2])).padStart(2, '0')}`;
+  // departTime 可能是单时间，也可能被模型写成 "16:35-16:50" → 拆成 departTime + departEnd
+  const dtRaw = String(obj.departTime || '');
+  const range = dtRaw.match(/(\d{1,2}[:：]\d{1,2})\s*[-–—~～至到]\s*(\d{1,2}[:：]\d{1,2})/);
+  if (range) {
+    out.departTime = normHm(range[1]);
+    out.departEnd = normHm(range[2]);
+  } else {
+    out.departTime = normHm(dtRaw);
+    out.departEnd = normHm(obj.departEnd);
   }
   const pax = Number(obj.passengers);
   if (Number.isFinite(pax) && pax >= 1 && pax <= 6) out.passengers = Math.round(pax);
+  const st = String(obj.seatType || '').toLowerCase();
+  if (['share', 'exclusive'].includes(st)) out.seatType = st;
+  else if (/独享/.test(String(obj.seatType || ''))) out.seatType = 'exclusive';
+  else if (/愿拼|拼座|拼车/.test(String(obj.seatType || ''))) out.seatType = 'share';
   const price = Number(obj.price);
   if (Number.isFinite(price) && price >= 0) out.price = price;
   const hw = Number(obj.highwayFee);
   if (Number.isFinite(hw) && hw >= 0) out.highwayFee = hw;
   const by = String(obj.highwayBy || '').toLowerCase();
-  if (['passenger', 'driver', 'split'].includes(by)) out.highwayBy = by;
+  if (['passenger', 'driver', 'split', 'negotiable'].includes(by)) out.highwayBy = by;
   out.note = String(obj.note || '').trim().slice(0, 80);
   return out;
 }

@@ -1,4 +1,4 @@
-// 粘贴文本解析：从各平台订单分享文案里提取字段（结果只是预填表单，用户确认后才入库）
+// 粘贴文本解析：从各平台订单分享文案 / OCR 文本里提取字段（结果只是预填表单，用户确认后才入库）
 
 const CN_NUM = { 一: 1, 二: 2, 两: 2, 三: 3, 四: 4 };
 
@@ -33,10 +33,10 @@ function extractPlaces(text) {
 }
 
 /**
- * 解析订单分享文本。
- * @returns {{platform: string|null, origin: string, dest: string, departTime: string,
- *            passengers: number|null, price: number|null, highwayFee: number|null,
- *            highwayBy: 'passenger'|'driver'|'split'|null}}
+ * 解析订单分享/OCR 文本。
+ * @returns {{platform: string|null, origin: string, dest: string, departTime: string, departEnd: string,
+ *            passengers: number|null, seatType: 'share'|'exclusive'|null, price: number|null,
+ *            highwayFee: number|null, highwayBy: 'passenger'|'driver'|'split'|'negotiable'|null}}
  */
 export function parseOrderText(raw) {
   const text = String(raw || '').replace(/ /g, ' ').trim();
@@ -45,7 +45,9 @@ export function parseOrderText(raw) {
     origin: '',
     dest: '',
     departTime: '',
+    departEnd: '',
     passengers: null,
+    seatType: null,
     price: null,
     highwayFee: null,
     highwayBy: null,
@@ -63,40 +65,63 @@ export function parseOrderText(raw) {
   out.origin = origin;
   out.dest = dest;
 
-  // 时间 "18:30" / "18：30"
-  const tm = text.match(/(\d{1,2})[:：](\d{2})/);
-  if (tm) {
-    const h = Number(tm[1]);
-    const m = Number(tm[2]);
-    if (h <= 23 && m <= 59) out.departTime = `${String(h).padStart(2, '0')}:${tm[2]}`;
+  // 时间：优先时间段 "16:35-16:50" / "16:35~16:50" / "16:35至16:50" → departTime + departEnd；
+  // 否则单个时间点 "18:30" / "18：30"
+  const win = text.match(/(\d{1,2})[:：](\d{2})\s*[-–—~～至到]\s*(\d{1,2})[:：](\d{2})/);
+  if (win) {
+    const h1 = Number(win[1]);
+    const m1 = Number(win[2]);
+    const h2 = Number(win[3]);
+    const m2 = Number(win[4]);
+    if (h1 <= 23 && m1 <= 59) out.departTime = `${String(h1).padStart(2, '0')}:${String(m1).padStart(2, '0')}`;
+    if (h2 <= 23 && m2 <= 59) out.departEnd = `${String(h2).padStart(2, '0')}:${String(m2).padStart(2, '0')}`;
+  } else {
+    const tm = text.match(/(\d{1,2})[:：](\d{2})/);
+    if (tm) {
+      const h = Number(tm[1]);
+      const m = Number(tm[2]);
+      if (h <= 23 && m <= 59) out.departTime = `${String(h).padStart(2, '0')}:${tm[2]}`;
+    }
   }
 
-  // 价格：优先 "¥35.5" / "35.5元"；避开"高速费xx元"
-  const withoutToll = text.replace(/高速费?\s*[:：]?\s*\d+(?:\.\d+)?\s*元?/g, ' ');
-  const pm = withoutToll.match(/[¥￥]\s*(\d+(?:\.\d+)?)/) || withoutToll.match(/(\d+(?:\.\d+)?)\s*元/);
+  // 价格：优先 "¥35.5" / "35.5元"；避开"高速费xx元"和"平台奖xx元"（奖励含在车费里）
+  // 注意：先去掉「可以协商高速费/承担全部高速费」这种标签短语，否则后面的价格会被当成高速费金额吃掉
+  const withoutNoise = text
+    .replace(/可以协商高速费|承担全部高速费|全部高速费|协商高速费/g, ' ')
+    .replace(/高速费?\s*[:：]?\s*\d+(?:\.\d+)?\s*元?/g, ' ')
+    .replace(/平台奖\s*[:：]?\s*\d+(?:\.\d+)?\s*元?/g, ' ');
+  const pm = withoutNoise.match(/[¥￥]\s*(\d+(?:\.\d+)?)/) || withoutNoise.match(/(\d+(?:\.\d+)?)\s*元/);
   if (pm) out.price = Number(pm[1]);
 
-  // 人数："1人" "2位" "3座" "一人"，或"独享"
+  // 拼座类型：独享 / 愿拼（拼座）
+  if (/独享/.test(text)) out.seatType = 'exclusive';
+  else if (/愿拼|拼座|拼车/.test(text)) out.seatType = 'share';
+
+  // 人数："1人" "2位" "3座" "一人"；没有写但写了独享/拼座 → 按 1 人
   const pax = text.match(/([1-4一二两三四])\s*(?:人|位|座)/);
   if (pax) {
     const v = CN_NUM[pax[1]] ?? Number(pax[1]);
     if (v >= 1 && v <= 4) out.passengers = v;
-  } else if (/独享/.test(text)) {
-    out.passengers = 1;
-  } else if (/拼座|拼车/.test(text)) {
+  } else if (out.seatType) {
     out.passengers = 1;
   }
 
-  // 高速费
-  const hw = text.match(/高速费?\s*[:：]?\s*(\d+(?:\.\d+)?)\s*元?/);
+  // 高速费金额（先剔除标签短语，避免把「可以协商高速费 82.3元」的 82.3 当高速费金额）
+  const forToll = text.replace(/可以协商高速费|承担全部高速费|全部高速费|协商高速费/g, ' ');
+  const hw = forToll.match(/高速费?\s*[:：]?\s*(\d+(?:\.\d+)?)\s*元?/);
   if (hw) out.highwayFee = Number(hw[1]);
-  // 只看"高速费"附近的一小段上下文，判断谁承担
-  const hwContext = /高速[费路]?[^。；\n]{0,12}/.exec(text)?.[0] || '';
-  if (/平摊|分摊|AA|aa/.test(hwContext)) out.highwayBy = 'split';
-  else if (/(?:车主|司机|我)(?:承担|出|付)/.test(hwContext)) out.highwayBy = 'driver';
-  else if (/乘客|对方/.test(hwContext)) out.highwayBy = 'passenger';
-  else if (/愿(?:意)?(?:承担|出|付)高速|高速费?自理|承担高速/.test(text)) out.highwayBy = 'passenger';
-  else if (out.highwayFee !== null) out.highwayBy = 'passenger'; // 有金额没写归属 → 默认乘客出
+  // 滴滴顺风车标签：「承担全部高速费」= 乘客承担；「可以协商高速费」= 可协商（按乘客承担、不计成本）
+  if (/承担全部高速费|全部高速费/.test(text)) out.highwayBy = 'passenger';
+  else if (/可以协商高速费|协商高速费|协商高速/.test(text)) out.highwayBy = 'negotiable';
+  // 其它“谁承担”的文字识别
+  if (out.highwayBy === null) {
+    const hwContext = /高速[费路]?[^。；\n]{0,12}/.exec(text)?.[0] || '';
+    if (/平摊|分摊|AA|aa/.test(hwContext)) out.highwayBy = 'split';
+    else if (/(?:车主|司机|我)(?:承担|出|付)/.test(hwContext)) out.highwayBy = 'driver';
+    else if (/乘客|对方/.test(hwContext)) out.highwayBy = 'passenger';
+    else if (/愿(?:意)?(?:承担|出|付)高速|高速费?自理|承担高速/.test(text)) out.highwayBy = 'passenger';
+    else if (out.highwayFee !== null) out.highwayBy = 'passenger'; // 有金额没写归属 → 默认乘客出
+  }
 
   return out;
 }

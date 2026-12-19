@@ -18,8 +18,10 @@ const maxDetour = computed(() => Number(state.settings.maxDetourKm) || 15);
       <span class="plat">
         <span class="dot" :style="{ background: plat.color }">{{ plat.short }}</span>{{ plat.name }}
       </span>
-      <span v-if="order.departTime" class="pill plain">🕐 {{ order.departTime }}</span>
+      <span v-if="order.departTime || order.departEnd" class="pill plain">🕐 {{ order.departTime }}{{ order.departEnd ? '-' + order.departEnd : '' }}</span>
       <span class="pill plain">{{ order.passengers }}人</span>
+      <span v-if="order.seatType === 'exclusive'" class="pill bad">独享</span>
+      <span v-else-if="order.seatType === 'share'" class="pill plain">愿拼</span>
       <span class="grow"></span>
       <span class="price">¥{{ yuan(order.price) }}</span>
     </div>

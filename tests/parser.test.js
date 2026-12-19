@@ -65,3 +65,59 @@ describe('parseOrderText', () => {
     expect(r.dest).toBe('上海外滩');
   });
 });
+
+describe('滴滴顺风车车主端截图/OCR 文本（真实格式）', () => {
+  it('时间段 + 含平台奖 + 可以协商高速费 + 1人愿拼', () => {
+    const t =
+      '95%顺路 今天16:35-16:50 广州市·黄子便利店 8.3km 东莞市·东莞市虎门镇九门寨村村委会 52.2km 含平台奖51.42元 订单里程52.6km 可以协商高速费 82.3元 1人愿拼 尾号**13';
+    const r = parseOrderText(t);
+    expect(r.departTime).toBe('16:35');
+    expect(r.departEnd).toBe('16:50');
+    expect(r.price).toBe(82.3); // 不是平台奖 51.42，也不是标签后的价格被当高速费
+    expect(r.highwayFee).toBeNull();
+    expect(r.highwayBy).toBe('negotiable');
+    expect(r.passengers).toBe(1);
+    expect(r.seatType).toBe('share');
+  });
+
+  it('承担全部高速费 + 已支付 + 1人独享', () => {
+    const t =
+      '85%顺路 今天16:40-16:55 广州市·麦当劳(南沙环宇城店) 40.3km 深圳市·科苑花园三十六区-西南2门 5.9km 含平台奖53.52元 订单里程73.7km 承担全部高速费 已支付 125.65元 1人独享 尾号**71';
+    const r = parseOrderText(t);
+    expect(r.departTime).toBe('16:40');
+    expect(r.departEnd).toBe('16:55');
+    expect(r.price).toBe(125.65);
+    expect(r.highwayBy).toBe('passenger');
+    expect(r.passengers).toBe(1);
+    expect(r.seatType).toBe('exclusive');
+  });
+
+  it('2人独享 + 含平台奖50元 106.1元', () => {
+    const r = parseOrderText(
+      '85%顺路 今天16:35-16:50 天河区·东江渔村 19.9km 南沙区·越秀·滨海御城1区-东门 63.0km 含平台奖50元 106.1元 订单里程61.3km 已支付 2人独享',
+    );
+    expect(r.passengers).toBe(2);
+    expect(r.seatType).toBe('exclusive');
+    expect(r.price).toBe(106.1);
+    expect(r.departTime).toBe('16:35');
+    expect(r.departEnd).toBe('16:50');
+  });
+
+  it('时间段用 ~ / 至 分隔也识别', () => {
+    const a = parseOrderText('今天16:35~16:50 从A到B 50元');
+    expect(a.departTime).toBe('16:35');
+    expect(a.departEnd).toBe('16:50');
+    const b = parseOrderText('今天8:05至8:20 从A到B 50元');
+    expect(b.departTime).toBe('08:05');
+    expect(b.departEnd).toBe('08:20');
+  });
+
+  it('单个时间点不产生 departEnd；"承担全部高速费" 不误判为金额', () => {
+    const r = parseOrderText('从杭州到南京 18:30 128元 承担全部高速费');
+    expect(r.departTime).toBe('18:30');
+    expect(r.departEnd).toBe('');
+    expect(r.price).toBe(128);
+    expect(r.highwayFee).toBeNull();
+    expect(r.highwayBy).toBe('passenger');
+  });
+});

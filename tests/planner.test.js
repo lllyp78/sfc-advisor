@@ -310,3 +310,81 @@ describe('planCombos beam search（>8 单）', () => {
     expect(BEAM_WIDTH).toBeGreaterThanOrEqual(10);
   });
 });
+
+describe('planCombos：愿拼 / 独享', () => {
+  const A = { px: 10, py: 0, dx: 60, dy: 0, price: 50 };
+  const B = { px: 55, py: 0, dx: 95, dy: 0, price: 45 };
+
+  it('独享单只能单独成单，不能和其他单拼', () => {
+    const w = makeWorld([{ ...A, seatType: 'exclusive' }, B]);
+    const r = planCombos({ trip: { departTime: '' }, orders: w.orders, getLeg: w.getLeg, settings: w.settings });
+    expect(r.plans.some((p) => p.orderIdxs.join() === '0')).toBe(true); // 独享单自己可行
+    expect(r.plans.some((p) => p.orderIdxs.join() === '1')).toBe(true); // 另一单自己可行
+    expect(r.plans.some((p) => p.orderIdxs.length === 2)).toBe(false); // 不能一起
+    expect(r.plans.every((p) => !(p.orderIdxs.includes(0) && p.orderIdxs.length > 1))).toBe(true);
+  });
+
+  it('愿拼单之间可以拼；独享不参与组合', () => {
+    const C = { px: 20, py: 0, dx: 70, dy: 0, price: 40, seatType: 'share' };
+    const w = makeWorld([{ ...A, seatType: 'exclusive' }, { ...B, seatType: 'share' }, C]);
+    const r = planCombos({ trip: { departTime: '' }, orders: w.orders, getLeg: w.getLeg, settings: w.settings });
+    expect(r.plans.some((p) => p.orderIdxs.join() === '1,2')).toBe(true); // 两个愿拼组合
+    expect(r.plans.every((p) => !(p.orderIdxs.includes(0) && p.orderIdxs.length > 1))).toBe(true);
+  });
+
+  it('只有独享单时也能出单跑方案（exact 模式不报错）', () => {
+    const w = makeWorld([{ ...A, seatType: 'exclusive' }]);
+    const r = planCombos({ trip: { departTime: '' }, orders: w.orders, getLeg: w.getLeg, settings: w.settings });
+    expect(r.stats.mode).toBe('exact');
+    expect(r.plans.length).toBe(1);
+    expect(r.plans[0].orderIdxs).toEqual([0]);
+  });
+
+  it('>8 单 beam 模式下，独享单仍只单独成单、不混进组合', () => {
+    const positions = [5, 12, 20, 28, 35, 42, 50, 58, 66, 74, 82, 90];
+    const many = positions.map((x, i) => ({
+      px: x, py: 0, dx: Math.min(100, x + 8), dy: 0, price: 20,
+      seatType: i === 0 ? 'exclusive' : 'share',
+    }));
+    const w = makeWorld(many, { seats: 3, maxOrders: 3 });
+    // maxResults 放宽，确认独享单单跑方案也在结果集合里（默认 Top 8 会被高分三单组合挤掉）
+    const r = planCombos({ trip: { departTime: '' }, orders: w.orders, getLeg: w.getLeg, settings: w.settings, options: { maxResults: 200 } });
+    expect(r.stats.mode).toBe('beam');
+    expect(r.plans.every((p) => !(p.orderIdxs.includes(0) && p.orderIdxs.length > 1))).toBe(true);
+    expect(r.plans.some((p) => p.orderIdxs.join() === '0')).toBe(true); // 独享单单跑也在候选里
+    expect(r.plans[0].ordersCount).toBe(3); // 最优仍是 3 个愿拼单
+    expect(r.plans[0].orderIdxs.includes(0)).toBe(false);
+  });
+});
+
+describe('planCombos：出发时间段 [departTime, departEnd]', () => {
+  it('到达早于窗口开始 → 等待；窗口内 → 不等不晚', () => {
+    // trip 08:00；P 在 10km 处 → 08:10 到
+    const o1 = { px: 10, py: 0, dx: 60, dy: 0, price: 50, departTime: '08:20', departEnd: '08:40' };
+    const w1 = makeWorld([o1]);
+    const r1 = planCombos({ trip: { departTime: '08:00' }, orders: w1.orders, getLeg: w1.getLeg, settings: w1.settings });
+    expect(r1.plans.length).toBe(1);
+    expect(r1.plans[0].waitMin).toBe(10);
+    expect(r1.plans[0].totalTimeMin).toBe(110);
+
+    const o2 = { ...o1, departTime: '08:05', departEnd: '08:25' };
+    const w2 = makeWorld([o2]);
+    const r2 = planCombos({ trip: { departTime: '08:00' }, orders: w2.orders, getLeg: w2.getLeg, settings: w2.settings });
+    expect(r2.plans[0].waitMin).toBe(0);
+    expect(r2.plans[0].totalTimeMin).toBe(100);
+  });
+
+  it('到达晚于窗口结束：宽容内可接受，超过宽容判不可行并给原因', () => {
+    const o = { px: 10, py: 0, dx: 60, dy: 0, price: 50, departTime: '07:50', departEnd: '07:55' };
+    // 08:10 到 → 晚 15；宽容 30 → 可行
+    const w1 = makeWorld([o], { timeWindowMin: 30 });
+    const r1 = planCombos({ trip: { departTime: '08:00' }, orders: w1.orders, getLeg: w1.getLeg, settings: w1.settings });
+    expect(r1.plans.length).toBe(1);
+    expect(r1.plans[0].waitMin).toBe(0);
+    // 宽容 10 → 晚 15 > 10 → 排除
+    const w2 = makeWorld([o], { timeWindowMin: 10 });
+    const r2 = planCombos({ trip: { departTime: '08:00' }, orders: w2.orders, getLeg: w2.getLeg, settings: w2.settings });
+    expect(r2.plans.length).toBe(0);
+    expect(r2.excluded[0].reason).toContain('晚到');
+  });
+});

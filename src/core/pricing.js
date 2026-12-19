@@ -36,6 +36,45 @@ export function toMinOfDay(hhmm) {
 }
 
 /**
+ * 时间窗计算（单笔评估和 planner 共用）。
+ * 乘客时间窗 [startMin, endMin]（如 16:35-16:50）；没有结束时间就当作单时间点 startMin=endMin。
+ * - 到达早于开始 → waitMin（要等）
+ * - 到达晚于结束 → lateMin（超过 tol 才记；宽容范围内忽略）
+ * @param {number|null} tripStart 行程出发时间（当天分钟，null = 不校验）
+ * @param {number} travelMin 从行程出发到抵达上客点已用分钟（planner 用累计 elapsed）
+ * @param {number|null} startMin 时间窗开始（分钟）
+ * @param {number|null} endMin 时间窗结束（分钟；null 表示单时间点）
+ * @param {number} tol 晚到宽容分钟
+ * @returns {{waitMin:number, lateMin:number}}
+ */
+export function windowTiming(tripStart, travelMin, startMin, endMin, tol) {
+  if (tripStart === null || startMin === null) return { waitMin: 0, lateMin: 0 };
+  const arrive = tripStart + travelMin;
+  const arriveClock = ((arrive % 1440) + 1440) % 1440;
+  // 把乘客时间对齐到离到达时刻最近的那一天（±12 小时内）
+  const align = (m) => {
+    let d = m - arriveClock;
+    if (d < -720) d += 1440;
+    if (d > 720) d -= 1440;
+    return arrive + d;
+  };
+  const startAbs = align(startMin);
+  let endAbs;
+  if (endMin === null || endMin === undefined) {
+    endAbs = startAbs;
+  } else {
+    endAbs = align(endMin);
+    if (endAbs < startAbs) endAbs += 1440; // 时间段跨午夜（如 23:50-00:05）
+  }
+  if (arrive < startAbs) return { waitMin: startAbs - arrive, lateMin: 0 };
+  if (arrive > endAbs) {
+    const late = arrive - endAbs;
+    return { waitMin: 0, lateMin: late > tol ? late : 0 };
+  }
+  return { waitMin: 0, lateMin: 0 };
+}
+
+/**
  * 评估一笔订单。
  * @param {object} p
  * @param {object} p.order   订单（price, platform, highwayFee, highwayBy, departTime）
@@ -54,24 +93,13 @@ export function evaluateOrder({ order, trip, legs, settings, conservativeReturn 
   const detourKm = Math.max(0, round2(totalKm - baseKm));
   const detourMin = Math.max(0, Math.round(travelMin - baseMin));
 
-  // ---- 时间窗：预计到达上客点时间 vs 乘客约定出发时间 ----
+  // ---- 时间窗：预计到达上客点时间 vs 乘客时间窗 [departTime, departEnd] ----
+  // 有 departEnd（如 16:35-16:50）时：16:35 前到要等，晚于 16:50 才算晚到；没有就按单时间点算
   const tol = num(settings.timeWindowMin, 30);
-  let waitMin = 0;
-  let lateMin = 0;
   const tripStart = toMinOfDay(trip?.departTime);
   const orderStart = toMinOfDay(order.departTime);
-  if (tripStart !== null && orderStart !== null) {
-    const arrive = tripStart + legs.pickup.durationMin;
-    let diff = orderStart - arrive;
-    if (diff < -12 * 60) diff += 24 * 60; // 跨天（如 23:00 出发接次日 01:00 的单）
-    if (diff >= 0) {
-      waitMin = diff;
-    } else {
-      const late = -diff;
-      if (late > tol) lateMin = late;
-      // 宽容范围内的晚到忽略，不扣时间
-    }
-  }
+  const orderEnd = toMinOfDay(order.departEnd);
+  const { waitMin, lateMin } = windowTiming(tripStart, legs.pickup.durationMin, orderStart, orderEnd, tol);
   const totalTimeMin = travelMin + waitMin;
 
   const fee = platformFee(order, settings);

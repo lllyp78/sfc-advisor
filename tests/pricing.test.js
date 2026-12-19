@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { evaluateOrder, platformFee, highwaySelfCost, toMinOfDay } from '../src/core/pricing.js';
+import { evaluateOrder, platformFee, highwaySelfCost, toMinOfDay, windowTiming } from '../src/core/pricing.js';
 import { DEFAULT_SETTINGS, mergeSettings } from '../src/core/defaults.js';
 
 const settings = mergeSettings(DEFAULT_SETTINGS);
@@ -135,5 +135,65 @@ describe('evaluateOrder', () => {
     expect(r.waitMin).toBe(0);
     expect(r.lateMin).toBe(0);
     expect(r.totalTimeMin).toBe(105);
+  });
+});
+
+describe('windowTiming（出发时间段）', () => {
+  it('窗口内 → 不等不晚；早于开始 → 等待', () => {
+    // trip 08:00 (480)，pickup 20 分钟 → 到达 08:20；窗口 08:10-08:25
+    expect(windowTiming(480, 20, 490, 505, 30)).toEqual({ waitMin: 0, lateMin: 0 });
+    // 到达 08:20，窗口 08:30-08:45 → 等 10 分钟
+    expect(windowTiming(480, 20, 510, 525, 30)).toEqual({ waitMin: 10, lateMin: 0 });
+  });
+  it('晚于结束：宽容内忽略，超过宽容记 lateMin', () => {
+    // 到达 08:30，窗口 08:00-08:10 → 晚 20 ≤ 30
+    expect(windowTiming(480, 30, 480, 490, 30)).toEqual({ waitMin: 0, lateMin: 0 });
+    // 到达 08:30，窗口 07:50-07:55 → 晚 35 > 30
+    expect(windowTiming(480, 30, 470, 475, 30)).toEqual({ waitMin: 0, lateMin: 35 });
+  });
+  it('没填结束时间 = 单时间点（沿用旧逻辑）', () => {
+    expect(windowTiming(480, 10, 495, null, 30)).toEqual({ waitMin: 5, lateMin: 0 });
+    expect(windowTiming(480, 40, 490, null, 30)).toEqual({ waitMin: 0, lateMin: 0 }); // 晚 30 = 宽容 → 忽略
+    expect(windowTiming(480, 40, 480, null, 30)).toEqual({ waitMin: 0, lateMin: 40 });
+  });
+  it('跨天：23:00 出发，窗口次日 00:50-01:10 → 等 100 分钟', () => {
+    expect(windowTiming(1380, 10, 50, 70, 30)).toEqual({ waitMin: 100, lateMin: 0 });
+  });
+  it('跨午夜窗口：23:55-00:05', () => {
+    // 23:50 到（trip 23:00 + 50）→ 等 5
+    expect(windowTiming(1380, 50, 1435, 5, 30)).toEqual({ waitMin: 5, lateMin: 0 });
+    // 00:02 到（+62）→ 窗口内
+    expect(windowTiming(1380, 62, 1435, 5, 30)).toEqual({ waitMin: 0, lateMin: 0 });
+    // 00:20 到（+80）→ 晚 15；宽容 10 → late 15
+    expect(windowTiming(1380, 80, 1435, 5, 10)).toEqual({ waitMin: 0, lateMin: 15 });
+  });
+  it('缺 tripStart 或 startMin → 不算', () => {
+    expect(windowTiming(null, 10, 490, 500, 30)).toEqual({ waitMin: 0, lateMin: 0 });
+    expect(windowTiming(480, 10, null, null, 30)).toEqual({ waitMin: 0, lateMin: 0 });
+  });
+});
+
+describe('evaluateOrder 时间段订单', () => {
+  const trip = { departTime: '08:00' };
+  const baseOrder = { platform: 'didi', price: 100, passengers: 1 };
+  const legs = makeLegs({ pickup: [10, 10] }); // 08:10 到达上客点
+
+  it('早于窗口开始 → 等待；窗口内 → 0；晚于结束在宽容内 → 忽略；超宽容 → late', () => {
+    const a = evaluateOrder({ order: { ...baseOrder, departTime: '08:20', departEnd: '08:40' }, trip, legs, settings });
+    expect(a.waitMin).toBe(10);
+    expect(a.lateMin).toBe(0);
+    expect(a.totalTimeMin).toBe(105 + 10);
+
+    const b = evaluateOrder({ order: { ...baseOrder, departTime: '08:05', departEnd: '08:25' }, trip, legs, settings });
+    expect(b.waitMin).toBe(0);
+    expect(b.lateMin).toBe(0);
+    expect(b.totalTimeMin).toBe(105);
+
+    const c = evaluateOrder({ order: { ...baseOrder, departTime: '08:00', departEnd: '08:08' }, trip, legs, settings });
+    expect(c.lateMin).toBe(0); // 晚 2 ≤ 30 忽略
+
+    const d = evaluateOrder({ order: { ...baseOrder, departTime: '07:30', departEnd: '07:35' }, trip, legs, settings });
+    expect(d.lateMin).toBe(35);
+    expect(d.verdict).toBe('fair');
   });
 });

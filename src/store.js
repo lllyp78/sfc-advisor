@@ -35,10 +35,12 @@ export function blankOrder() {
     origin: null,
     dest: null,
     departTime: '',
+    departEnd: '', // 出发时间段结束（"今天16:35-16:50" 的 16:50）；空 = 单时间点
     passengers: 1,
+    seatType: '', // 'share' 愿拼（可拼座） / 'exclusive' 独享（独占整趟，不能和其他单拼） / '' 未指定
     price: 0,
     highwayFee: 0,
-    highwayBy: 'passenger', // passenger 乘客出 / split 平摊 / driver 车主出
+    highwayBy: 'passenger', // passenger 乘客出 / split 平摊 / driver 车主出 / negotiable 可协商（按乘客承担、不计成本）
     note: '',
     rawText: '',
     evaluation: null,
@@ -280,6 +282,8 @@ export async function solveCombos(selectedOrders, onProgress) {
     highwayFee: Number(o.highwayFee) || 0,
     highwayBy: o.highwayBy,
     departTime: o.departTime,
+    departEnd: o.departEnd || '',
+    seatType: o.seatType || '',
   }));
 
   // 点表：0=行程起点，1=行程终点，订单 i：上车点 2+2i、下车点 3+2i

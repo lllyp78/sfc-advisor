@@ -104,6 +104,8 @@ async function run() {
       originText: o.originText,
       destText: o.destText,
       departTime: o.departTime,
+      departEnd: o.departEnd || '',
+      seatType: o.seatType || '',
       price: Number(o.price) || 0,
       passengers: Number(o.passengers) || 1,
     }));
@@ -201,7 +203,7 @@ const otherCount = computed(() => {
     </label>
     <div class="hint">
       另外还会用「设置」页里的：座位数 {{ state.settings.seats }}、最大绕路 {{ state.settings.maxDetourKm }}km、时间窗宽容 {{ state.settings.timeWindowMin }} 分钟、目标时薪 ¥{{ state.settings.minHourly }}/时。
-      最晚到达需要填了「计划出发时间」才生效。
+      最晚到达需要填了「计划出发时间」才生效。「独享」单只能单独跑、不参与拼单。
     </div>
   </div>
 
@@ -236,8 +238,10 @@ const otherCount = computed(() => {
           </span>
           <span class="grow nowrap" style="font-size: 13.5px">
             {{ o.originText || '—' }} → {{ o.destText || '—' }}
-            <span v-if="o.departTime" class="muted">· {{ o.departTime }}</span>
+            <span v-if="o.departTime" class="muted">· {{ o.departTime }}{{ o.departEnd ? '-' + o.departEnd : '' }}</span>
             <span class="muted">· {{ o.passengers }}人</span>
+            <span v-if="o.seatType === 'exclusive'" class="pill bad" style="margin-left: 3px">独享</span>
+            <span v-else-if="o.seatType === 'share'" class="pill plain" style="margin-left: 3px">愿拼</span>
           </span>
           <span class="strong mono nowrap">¥{{ yuan(o.price) }}</span>
         </label>
@@ -273,7 +277,7 @@ const otherCount = computed(() => {
 
       <div class="row-wrap">
         <span v-for="idx in item.combo.orderIdxs" :key="idx" class="pill plain">
-          {{ idx + 1 }}. {{ item.orders[idx].originText }}→{{ item.orders[idx].destText }} ¥{{ yuan(item.orders[idx].price) }}
+          {{ idx + 1 }}. {{ item.orders[idx].originText }}→{{ item.orders[idx].destText }}<template v-if="item.orders[idx].seatType === 'exclusive'">（独享）</template> ¥{{ yuan(item.orders[idx].price) }}
         </span>
       </div>
 

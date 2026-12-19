@@ -47,4 +47,10 @@ export const HIGHWAY_BY_LABEL = {
   passenger: '乘客承担',
   split: '平摊',
   driver: '车主承担',
+  negotiable: '可协商（按乘客承担）',
+};
+
+export const SEAT_TYPE_LABEL = {
+  share: '愿拼',
+  exclusive: '独享',
 };

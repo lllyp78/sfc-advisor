@@ -6,7 +6,7 @@
 //
 // 点编号约定（与 store.solveCombos 构建的矩阵一致）：
 //   0 = 行程起点 S，1 = 行程终点 E；第 gIdx 笔订单：上车点 = 2 + 2*gIdx，下车点 = 3 + 2*gIdx
-import { highwaySelfCost, platformFee, round2, toMinOfDay } from './pricing.js';
+import { highwaySelfCost, platformFee, round2, toMinOfDay, windowTiming } from './pricing.js';
 import { num } from './defaults.js';
 
 export const MAX_EXACT = 8;
@@ -144,6 +144,8 @@ export function planCombos({ trip, orders, getLeg, settings, options = {} }) {
       fee: platformFee(o, settings),
       hwSelf: highwaySelfCost(o),
       departMin: toMinOfDay(o.departTime),
+      departEndMin: toMinOfDay(o.departEnd),
+      exclusive: o.seatType === 'exclusive', // 独享单：不能和其他单拼
     };
     candByG.set(gIdx, cd);
     viable.push(cd);
@@ -187,22 +189,18 @@ export function planCombos({ trip, orders, getLeg, settings, options = {} }) {
       if (ev.type === 'pickup') {
         onboard += cd.pax;
         if (onboard > c.seats) return null;
-        if (tripStart !== null && cd.departMin !== null) {
-          let diff = cd.departMin - (tripStart + elapsed);
-          if (diff < -12 * 60) diff += 24 * 60; // 跨天
-          if (diff >= 0) {
-            waitMin += diff;
-            elapsed += diff;
-            stop.waitMin = diff;
-            stop.etaMin = Math.round(elapsed);
-          } else {
-            const late = -diff;
-            stop.lateMin = late;
-            if (late > c.timeWindowMin) {
-              if (failInfo) failInfo.reason = `预计晚到 ${late} 分钟（宽容 ${c.timeWindowMin} 分钟）`;
-              return null;
-            }
-          }
+        // 时间窗 [departTime, departEnd]（没填 departEnd 就是单时间点）：早到要等，晚于结束超宽容不可行
+        const wt = windowTiming(tripStart, elapsed, cd.departMin, cd.departEndMin, c.timeWindowMin);
+        if (wt.waitMin > 0) {
+          waitMin += wt.waitMin;
+          elapsed += wt.waitMin;
+          stop.waitMin = wt.waitMin;
+          stop.etaMin = Math.round(elapsed);
+        }
+        if (wt.lateMin > 0) {
+          stop.lateMin = wt.lateMin;
+          if (failInfo) failInfo.reason = `预计晚到 ${wt.lateMin} 分钟（宽容 ${c.timeWindowMin} 分钟）`;
+          return null;
         }
         if (!counts.has(ev.gIdx)) {
           counts.set(ev.gIdx, 1);
@@ -300,6 +298,9 @@ export function planCombos({ trip, orders, getLeg, settings, options = {} }) {
   result.stats.feasible = alive.length;
   if (!alive.length) return result;
 
+  // 「独享」单独占整趟：不能和其他单拼，只作为单跑方案参与；组合只在「愿拼/未指定」单里找
+  const sharedAlive = alive.filter((cd) => !cd.exclusive);
+
   const plansMap = new Map(); // "1,3" -> plan（同一订单集合取最优序列）
   const better = (a, b) => a.score > b.score || (a.score === b.score && (a.netFull > b.netFull || (a.netFull === b.netFull && a.hourly > b.hourly)));
   function addPlan(plan) {
@@ -310,18 +311,23 @@ export function planCombos({ trip, orders, getLeg, settings, options = {} }) {
     if (!old || better(plan, old)) plansMap.set(key, plan);
   }
 
-  if (alive.length <= MAX_EXACT) {
-    // ---------- 精确枚举 ----------
+  // 独享单：只能单独成单
+  for (const cd of alive) {
+    if (cd.exclusive) addPlan(cd.single);
+  }
+
+  if (sharedAlive.length <= MAX_EXACT) {
+    // ---------- 精确枚举（只在可拼单里找组合）----------
     result.stats.mode = 'exact';
-    const m = alive.length;
+    const m = sharedAlive.length;
     const paxOf = (g) => candByG.get(g).pax;
     for (let mask = 1; mask < 1 << m; mask++) {
       const gs = [];
       let paxSum = 0;
       for (let i = 0; i < m; i++) {
         if (mask & (1 << i)) {
-          gs.push(alive[i].gIdx);
-          paxSum += alive[i].pax;
+          gs.push(sharedAlive[i].gIdx);
+          paxSum += sharedAlive[i].pax;
         }
       }
       if (gs.length > maxOrders || paxSum > c.seats) continue;
@@ -331,9 +337,9 @@ export function planCombos({ trip, orders, getLeg, settings, options = {} }) {
       }
     }
   } else {
-    // ---------- beam search（> 8 单）----------
+    // ---------- beam search（> 8 单可拼单）----------
     result.stats.mode = 'beam';
-    const sorted = [...alive].sort((a, b) => b.single.score - a.single.score || a.gIdx - b.gIdx);
+    const sorted = [...sharedAlive].sort((a, b) => b.single.score - a.single.score || a.gIdx - b.gIdx);
     const stateScore = (s) => (s.plan ? s.plan.score : 0);
     let beam = [{ seq: [], plan: null }]; // 空状态：还没接任何单
     const seenPlans = new Map(); // 所有出现过的可行方案（按订单集合去重取最优）
