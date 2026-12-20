@@ -117,7 +117,7 @@ npm run preview    # 本地预览构建产物（http://localhost:4173）
   - 可选的免费/低价后端（浏览器直连需对方允许 CORS）：
     - **本机开源模型**（免费、数据不出电脑、仅本机/家里局域网可用）：Ollama + `qwen2.5vl:7b`，API 地址 `http://localhost:11434/v1/chat/completions`、Key 随便填（如 `ollama`）、模型名 `qwen2.5vl:7b`。本机脚本 `D:\tools\start_ollama.bat`（必须带 `OLLAMA_LLM_LIBRARY=vulkan`，这台机 NVIDIA 驱动 560 跑 CUDA 会报 PTX 错误）。实测：单笔订单截图字段基本全对（约 10–35 秒/张），多笔列表截图容易串字段、单跑“承担全部高速费”偶有误读。
     - 在线（已测 CORS 放行）：OpenRouter 免费视觉模型（`https://openrouter.ai/api/v1/chat/completions`，如 `nvidia/nemotron-3.5-super-vl:free`、`google/gemma-4-31b-it:free`）；硅基流动 `https://api.siliconflow.cn/v1/chat/completions`；魔搭 `https://api-inference.modelscope.cn/v1/chat/completions`；阿里云百炼 `https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions`；火山引擎、百度千帆。
-    - OpenCode Go 的 `deepseek-v4.1-flash` 实测识图最准（服务端直调），但 opencode.ai 不放行浏览器 CORS，要用它得经自己的服务器/Worker 中转（App 端不用改代码，填中转地址+口令+模型名即可）。
+    - OpenCode Go 的 `deepseek-v4.1-flash` 实测识图最准（单笔/列表截图都稳），但 opencode.ai 不放行浏览器 CORS，要用它得经自己的服务器/Worker 中转。仓库自带 Cloudflare Worker 方案：`cloudflare/worker.js`（校验 Bearer 口令 + CORS 白名单 + 流式透传 + 转发 OpenCode Go，带 `x-opencode-session` 和自有 UA）+ `scripts/deploy_worker.py`（走 Cloudflare API 部署，不用 wrangler；OPENCODE_API_KEY 存成 secret_text）。部署后在 App 设置页填「Worker 地址 + /v1/chat/completions、自定义口令、`deepseek-v4.1-flash`」即可（地址/口令不入库）。
 
 ---
 

@@ -34,6 +34,12 @@
 11. 部署：仓库 `lllyp78/sfc-advisor` 的 main 分支 → GitHub Actions 自动发布到 Pages。提交前确认没有把高德 key、视觉 API key、测试数据写进仓库文件（key 只在用户浏览器 localStorage）。
 
 ## 最近更新记录
+- 2026-12-20 v0.2.3：Cloudflare Worker 识图中转上线——`cloudflare/worker.js`（Origin 白名单 CORS、Bearer 口令校验、
+  请求/响应流式透传省 CPU、转发 `opencode.ai/inference/go/openai/v1/chat/completions`，带 `x-opencode-session` + 自有 UA；
+  无 /debug）；`scripts/deploy_worker.py` 走 Cloudflare API 部署（workers.dev 子域 lllyp78-sfc、worker 名 sfc-vision-proxy、
+  OPENCODE_API_KEY 存 secret_text）。App 设置页三格填 Worker URL / 口令 / `deepseek-v4.1-flash`（URL、口令、账号信息**不入库**，在本机 `D:\tools\sfc_worker_config.txt`）。
+  实测：4 张截图经 Worker 识别全对（列表只取第一单、平台填 other）、预览页上传 s2 端到端通过。
+  坑：新 workers.dev 子域要几分钟才生效；Python-urllib 默认 UA 会被 Cloudflare 边缘拦成 403 `error code: 1010`（浏览器/curl UA 正常，勿误判成 Worker 代码问题）。
 - 2026-12-19 v0.2.2：识图提示词收紧（列表截图只取最上面第一单且字段不跨单；platform 看不到平台名称/logo 填 other 不猜；
   highwayBy 明确“承担全部高速费”→passenger）。本机装了本地开源识图 Ollama + qwen2.5vl:7b（D:\tools\ollama，Vulkan 后端，
   启动脚本 D:\tools\start_ollama.bat，API http://localhost:11434/v1/chat/completions，Key 任意，模型 qwen2.5vl:7b；
