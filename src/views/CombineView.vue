@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, watch, onMounted } from 'vue';
+import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue';
 import { state, solveCombos } from '../store.js';
 import { PLATFORM_MAP } from '../core/defaults.js';
 import { OBJECTIVES } from '../core/planner.js';
@@ -9,9 +9,11 @@ const MAX_SELECT = 30;
 const selected = ref([]);
 const constraintsOpen = ref(false);
 const computing = ref(false);
+const hasRun = ref(false);
 const progress = ref({ phase: '', done: 0, total: 0 });
 const error = ref('');
 const results = ref(null); // { plans: [{combo, orders}], excluded: [{idx, reason}], stats, snap }
+let autoRunTimer = null;
 
 const candidates = computed(() => state.orders);
 const selectedOrders = computed(() =>
@@ -37,21 +39,55 @@ const constraintSummary = computed(() => {
 });
 
 onMounted(() => {
-  if (!selected.value.length && state.orders.length) {
+  const saved = Array.isArray(state.ui.combineSelected)
+    ? state.ui.combineSelected.filter((id) => state.orders.some((o) => o.id === id))
+    : [];
+  if (saved.length) {
+    selected.value = saved.slice(0, MAX_SELECT);
+  } else if (state.orders.length) {
     selected.value = state.orders.slice(0, MAX_SELECT).map((o) => o.id);
   }
 });
+
+onBeforeUnmount(() => {
+  clearTimeout(autoRunTimer);
+});
+
+function scheduleReRun() {
+  error.value = '';
+  results.value = null;
+  if (!hasRun.value || !tripReady.value || !selectedOrders.value.length) return;
+  clearTimeout(autoRunTimer);
+  autoRunTimer = setTimeout(() => {
+    if (!computing.value && tripReady.value && selectedOrders.value.length) {
+      run();
+    }
+  }, 350);
+}
 
 // 勾选变化 / 订单被删除 → 旧结果作废
 watch(
   () => state.orders.map((o) => o.id).join(','),
   () => {
     selected.value = selected.value.filter((id) => state.orders.some((o) => o.id === id));
+    if (!selected.value.length && state.orders.length) {
+      selected.value = state.orders.slice(0, MAX_SELECT).map((o) => o.id);
+    }
+    state.ui.combineSelected = [...selected.value];
+    error.value = '';
     results.value = null;
   },
 );
-watch(selected, () => (results.value = null), { deep: true });
-// 约束 / 行程变了 → 旧结果作废
+watch(
+  selected,
+  (val) => {
+    state.ui.combineSelected = [...val];
+    error.value = '';
+    results.value = null;
+  },
+  { deep: true },
+);
+// 约束 / 计费参数 / 行程变了 → 清旧结果；若刚求过解则自动防抖重算
 watch(
   () =>
     [
@@ -66,12 +102,16 @@ watch(
       state.settings.timeWindowMin,
       state.settings.maxOnboardWaitMin,
       state.settings.minHourly,
+      state.settings.costPerKm,
+      state.settings.routeFactor,
+      state.settings.amapKey,
+      JSON.stringify(state.settings.platforms),
       state.ui.conservativeReturn,
       state.trip.originText,
       state.trip.destText,
       state.trip.departTime,
     ].join('|'),
-  () => (results.value = null),
+  () => scheduleReRun(),
 );
 
 function toggle(id) {
@@ -102,6 +142,7 @@ const progressText = computed(() => {
 });
 
 async function run() {
+  clearTimeout(autoRunTimer);
   error.value = '';
   results.value = null;
   if (!tripReady.value) {
@@ -112,6 +153,7 @@ async function run() {
     error.value = '先勾选要对比的订单';
     return;
   }
+  hasRun.value = true;
   computing.value = true;
   progress.value = { phase: '', done: 0, total: 0 };
   try {
@@ -235,6 +277,13 @@ const otherCount = computed(() => {
         另外还会用「设置」页里的：座位数 {{ state.settings.seats }}、最大绕路 {{ state.settings.maxDetourKm }}km、时间窗宽容 {{ state.settings.timeWindowMin }} 分钟、目标时薪 ¥{{ state.settings.minHourly }}/时。
         最晚到达需要填了「计划出发时间」才生效。「独享」单只能单独跑、不参与拼单。
       </div>
+      <button
+        class="btn primary block"
+        :disabled="computing || !selected.length || !tripReady"
+        @click="run"
+      >
+        {{ computing ? '正在求解…' : !tripReady ? '请先填好计划行程' : !selected.length ? '请先勾选订单' : '🔄 应用约束并重新求解' }}
+      </button>
     </template>
   </div>
 
@@ -282,7 +331,7 @@ const otherCount = computed(() => {
     </template>
 
     <button class="btn primary block" :disabled="computing || !selected.length || !tripReady" @click="run">
-      {{ computing ? '正在求解…' : '🧩 求解最优凑单方案' }}
+      {{ computing ? '正在求解…' : !tripReady ? '请先填好计划行程' : !selected.length ? '请先勾选订单' : '🧩 求解最优凑单方案' }}
     </button>
     <div v-if="computing && progress.total" class="progress"><i :style="{ width: pct + '%' }"></i></div>
     <div v-if="computing && progress.total" class="hint" style="text-align: center">{{ progressText }}</div>

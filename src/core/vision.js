@@ -1,37 +1,21 @@
 // 可选的视觉大模型识图：上传单张/多张订单截图 → 提取全部订单字段（OpenAI 兼容的 chat/completions 接口）
 import { parseOrderText } from './parser.js';
 
-const PROMPT = `你是顺风车订单截图解析器。请从图片中提取**所有可见订单**，只输出一个 JSON 对象，不要输出任何其他文字。
-输出格式：
-{
-  "trip": { "origin": "", "dest": "" },
-  "orders": [ { ... }, { ... } ]
-}
-规则：
-- 如果截图是订单列表页（如 2~4 笔订单），把从上到下**每一笔订单**都放进 orders 数组；如果是单笔详情页，orders 放 1 个元素。
-- 每一笔订单的所有字段必须严格来自同一张卡片，不要跨单拼凑。
-- 如果截图顶部有常用路线/计划行程（如"广深 全天出发 大学城南地铁站C口 → 宝安电子城"），把起点/终点填进 trip.origin / trip.dest；没有则留空字符串。
-- platform 只有在截图里明确出现平台名称或 logo 时才填；看不出来就填 other，不要猜。
-- 地址末尾如果被截断带省略号（"..."或"…"），直接保留前面能看清的部分即可。
-orders 每项字段：
-- platform: 平台：didi(滴滴) / dida(嘀嗒) / hello(哈啰) / gaode(高德) / other(看不出或不是以上平台)
-- origin: 出发地（尽量完整，如"广州市·番禺区广州雅居乐花园"）
-- dest: 目的地
-- departTime: 出发时间段开始时间，格式 HH:mm（24小时制；"今天16:35-16:50"取 16:35；没有则空字符串）
-- departEnd: 出发时间段结束时间，格式 HH:mm（"今天16:35-16:50"取 16:50；只有单个时间则空字符串）
-- passengers: 乘客人数（整数；"1人愿拼"=1，"2人独享"=2；没有则 1）
-- seatType: 拼座类型：share(愿拼/拼座) / exclusive(独享) / 看不出来则空字符串
-- price: 乘客支付总价（数字，元；"含平台奖50元"和"93.5元"取 93.5；如果价格数字被悬浮按钮遮挡看不全，填能看到的数字并把 priceUncertain 设为 true）
-- priceUncertain: 布尔值，价格数字被遮挡/截断时填 true，完整清晰填 false
-- highwayFee: 高速费金额（数字，元；只写标签没写金额就填 0）
-- highwayBy: 高速费谁出：写"不出高速费"/"不承担高速费"/明确写车主或司机承担 → driver；写"承担全部高速费"/乘客承担 → passenger；写"可以协商高速费" → negotiable；写"平摊/均摊" → split；没提到高速费 → passenger
-- paid: 布尔值，卡片上出现"已支付"或"立即同行"填 true，否则 false
-- bonus: 平台奖励金额（数字，元；如"含平台奖50元"填 50；没有填 0）
-- pickupKm: 起点旁边标注的距离（数字，km，如起点后写"6.4km"填 6.4；没有填 null）
-- dropoffKm: 终点旁边标注的距离（数字，km，如终点后写"5.6km"填 5.6；没有填 null）
-- orderKm: "订单里程xx.xkm"里的数字（km；没有填 null）
-- matchPct: "xx%顺路"里的数字（如 95；没有填 null）
-- note: 其他有用信息（如"请勿抽烟""可协商出发时间""可带宠物"等，简短；不要重复上面已提取的字段）`;
+const PROMPT = `顺风车截图解析器。提取图中**所有可见订单**，只输出**单行紧凑JSON**（无换行无空格无markdown），省去空值/默认值。
+格式：{"t":["常用路线起点","终点"],"o":[{...}]}（无顶部路线则省去t）。
+每单字段严格来自同一卡片，不跨单拼凑：
+- p:平台(didi/dida/hello/gaode，看不出省略)
+- a:起点, b:终点(截断省略号可保留前缀)
+- s:出发开始HH:mm, e:出发结束HH:mm(单时间省略e)
+- n:人数(1人省略)
+- st:拼座("s"愿拼/"e"独享)
+- pr:车费数字(元，取总价非平台奖；被按钮遮挡填可见数字并加"pu":1)
+- hf:高速费数字(无金额省略)
+- hb:高速费谁出("d"不出高速费或车主出/"n"可协商/"s"平摊；乘客出或未提省略)
+- pd:1(有"已支付"或"立即同行"才填，否则省略)
+- bn:平台奖数字(无省略)
+- pk:起点旁距离km, dk:终点旁距离km, ok:订单里程km(无省略)
+- nt:其他简短备注如"请勿抽烟"(无省略，勿重复上面字段)`;
 
 /** 清理列表截图被截断的省略号和末尾未闭合括号（方便高德解析和展示） */
 export function cleanAddressText(s) {
@@ -48,13 +32,39 @@ export function cleanAddressText(s) {
   return t.replace(/[-–—·\s]+$/, '').trim();
 }
 
-function fileToDataUrl(file) {
-  return new Promise((resolve, reject) => {
+/** 浏览器端缩放压缩图片（最长边压到 maxSide，JPEG 0.8），大幅减少上传体积与视觉 token */
+async function fileToDataUrl(file, maxSide = 1280, quality = 0.8) {
+  const rawUrl = await new Promise((resolve, reject) => {
     const fr = new FileReader();
     fr.onload = () => resolve(fr.result);
     fr.onerror = () => reject(new Error('图片读取失败'));
     fr.readAsDataURL(file);
   });
+  if (typeof document === 'undefined' || typeof Image === 'undefined') return rawUrl;
+  try {
+    const img = await new Promise((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = reject;
+      el.src = rawUrl;
+    });
+    const w = img.naturalWidth || img.width;
+    const h = img.naturalHeight || img.height;
+    if (!w || !h) return rawUrl;
+    const scale = Math.min(1, maxSide / Math.max(w, h));
+    const tw = Math.max(1, Math.round(w * scale));
+    const th = Math.max(1, Math.round(h * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = tw;
+    canvas.height = th;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return rawUrl;
+    ctx.drawImage(img, 0, 0, tw, th);
+    const compressed = canvas.toDataURL('image/jpeg', quality);
+    return compressed.length < rawUrl.length ? compressed : rawUrl;
+  } catch {
+    return rawUrl;
+  }
 }
 
 /** 从模型回复文本里抠出 JSON 对象或数组 */
@@ -102,13 +112,43 @@ function posNumOrNull(v) {
   return Number.isFinite(n) && n >= 0 ? n : null;
 }
 
+/** 把短字段名展开成标准字段（同时兼容旧版完整字段名） */
+function expandShortOrder(obj) {
+  if (!obj || typeof obj !== 'object') return obj;
+  const hbMap = { d: 'driver', p: 'passenger', n: 'negotiable', s: 'split' };
+  const stMap = { s: 'share', e: 'exclusive' };
+  const hbRaw = obj.highwayBy ?? obj.hb;
+  const stRaw = obj.seatType ?? obj.st;
+  return {
+    platform: obj.platform ?? obj.p,
+    origin: obj.origin ?? obj.a,
+    dest: obj.dest ?? obj.b,
+    departTime: obj.departTime ?? obj.s,
+    departEnd: obj.departEnd ?? obj.e,
+    passengers: obj.passengers ?? obj.n,
+    seatType: stMap[stRaw] || stRaw,
+    price: obj.price ?? obj.pr,
+    priceUncertain: obj.priceUncertain ?? (obj.pu === 1 || obj.pu === true ? true : undefined),
+    highwayFee: obj.highwayFee ?? obj.hf,
+    highwayBy: hbMap[hbRaw] || hbRaw,
+    paid: obj.paid ?? (obj.pd === 1 || obj.pd === true ? true : undefined),
+    bonus: obj.bonus ?? obj.bn,
+    pickupKm: obj.pickupKm ?? obj.pk,
+    dropoffKm: obj.dropoffKm ?? obj.dk,
+    orderKm: obj.orderKm ?? obj.ok,
+    matchPct: obj.matchPct ?? obj.mp,
+    note: obj.note ?? obj.nt,
+  };
+}
+
 /** 把模型返回的字段规整成与 parseOrderText 相同结构 */
-export function normalizeVisionResult(obj) {
+export function normalizeVisionResult(rawObj) {
   const out = {
     platform: null, origin: '', dest: '', departTime: '', departEnd: '', passengers: null,
     seatType: null, price: null, highwayFee: null, highwayBy: null, note: '',
   };
-  if (!obj || typeof obj !== 'object') return out;
+  if (!rawObj || typeof rawObj !== 'object') return out;
+  const obj = expandShortOrder(rawObj);
   const p = String(obj.platform || '').toLowerCase();
   if (['didi', 'dida', 'hello', 'gaode', 'other'].includes(p)) out.platform = p;
   else {
@@ -171,9 +211,13 @@ export function normalizeVisionBatch(raw) {
   let list = [];
   if (Array.isArray(raw)) {
     list = raw;
-  } else if (Array.isArray(raw.orders)) {
-    list = raw.orders;
-    if (raw.trip && typeof raw.trip === 'object') {
+  } else if (Array.isArray(raw.orders) || Array.isArray(raw.o)) {
+    list = raw.orders || raw.o;
+    if (Array.isArray(raw.t) && raw.t.length >= 2) {
+      const o = cleanAddressText(raw.t[0]);
+      const d = cleanAddressText(raw.t[1]);
+      if (o || d) trip = { origin: o, dest: d };
+    } else if (raw.trip && typeof raw.trip === 'object') {
       const o = cleanAddressText(raw.trip.origin);
       const d = cleanAddressText(raw.trip.dest);
       if (o || d) trip = { origin: o, dest: d };
@@ -262,7 +306,7 @@ export async function recognizeOrderImage(file, config) {
 /**
  * 并行识别多张截图（控制并发，避免打爆接口/限流），合并去重后返回 { trip, orders, errors }。
  */
-export async function recognizeOrderImages(files, config, { concurrency = 3, onProgress } = {}) {
+export async function recognizeOrderImages(files, config, { concurrency = 5, onProgress } = {}) {
   const list = Array.from(files || []);
   const total = list.length;
   if (!total) return { trip: null, orders: [], errors: [] };

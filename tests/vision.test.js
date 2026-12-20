@@ -122,6 +122,37 @@ describe('cleanAddressText / normalizeVisionBatch / dedupeOrders', () => {
 
     const b3 = normalizeVisionBatch({ origin: 'A', dest: 'B', price: 50 });
     expect(b3.orders.length).toBe(1);
+
+    // 紧凑短字段格式
+    const b4 = normalizeVisionBatch({
+      t: ['大学城南地铁站C口', '宝安电子城'],
+      o: [
+        { a: '广州番禺农行(德安…', b: '深圳龙华高坳新村', s: '13:20', e: '13:35', st: 's', pr: 95.9, hb: 'd', pd: 1, bn: 50, pk: 15.3, dk: 25.8, ok: 91.7 },
+        { a: '东莞盛世豪庭', b: '深圳医院', s: '15:20', st: 'e', pr: 96, pu: 1, hb: 'n' },
+      ],
+    });
+    expect(b4.trip).toEqual({ origin: '大学城南地铁站C口', dest: '宝安电子城' });
+    expect(b4.orders.length).toBe(2);
+    expect(b4.orders[0]).toMatchObject({
+      origin: '广州番禺农行',
+      dest: '深圳龙华高坳新村',
+      departTime: '13:20',
+      departEnd: '13:35',
+      seatType: 'share',
+      price: 95.9,
+      highwayBy: 'driver',
+      paid: true,
+      bonus: 50,
+      pickupKm: 15.3,
+      dropoffKm: 25.8,
+      orderKm: 91.7,
+    });
+    expect(b4.orders[1]).toMatchObject({
+      seatType: 'exclusive',
+      price: 96,
+      priceUncertain: true,
+      highwayBy: 'negotiable',
+    });
   });
 
   it('dedupeOrders 合并重复单，优先保留价格完整项', () => {

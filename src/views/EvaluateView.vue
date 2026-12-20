@@ -230,7 +230,7 @@ async function onFile(e) {
   imgProgress.value = { done: 0, total: files.length, ordersFound: 0 };
   try {
     const { trip, orders, errors } = await recognizeOrderImages(files, state.settings.vision, {
-      concurrency: 3,
+      concurrency: 5,
       onProgress: (p) => {
         imgProgress.value = p;
       },
