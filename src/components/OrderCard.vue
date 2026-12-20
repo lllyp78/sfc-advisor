@@ -1,7 +1,7 @@
 <script setup>
 import { computed } from 'vue';
 import { PLATFORM_MAP } from '../core/defaults.js';
-import { state } from '../store.js';
+import { state, isOrderRecorded } from '../store.js';
 import { yuan, fmtMin, VERDICT_META } from '../format.js';
 
 const props = defineProps({ order: { type: Object, required: true } });
@@ -10,6 +10,7 @@ defineEmits(['edit', 'remove', 'record', 'toggle-lock']);
 const plat = computed(() => PLATFORM_MAP[props.order.platform] || PLATFORM_MAP.other);
 const ev = computed(() => props.order.evaluation);
 const maxDetour = computed(() => Number(state.settings.maxDetourKm) || 15);
+const recorded = computed(() => isOrderRecorded(props.order.id));
 </script>
 
 <template>
@@ -80,7 +81,9 @@ const maxDetour = computed(() => Number(state.settings.maxDetourKm) || 15);
       <button class="btn sm" :class="order.status === 'locked' ? 'primary' : 'soft'" @click="$emit('toggle-lock')">
         {{ order.status === 'locked' ? '🔓 取消锁定' : '🔒 锁定已接' }}
       </button>
-      <button class="btn sm soft" @click="$emit('record')">记入流水</button>
+      <button class="btn sm" :class="recorded ? 'ghost' : 'soft'" :disabled="recorded" @click="$emit('record')">
+        {{ recorded ? '✓ 已记账' : '记入流水' }}
+      </button>
       <span class="grow"></span>
       <button class="btn sm ghost" @click="$emit('edit')">编辑</button>
       <button class="btn sm ghost" style="color: var(--bad)" @click="$emit('remove')">删除</button>

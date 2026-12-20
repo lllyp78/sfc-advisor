@@ -34,6 +34,10 @@
 11. 部署：仓库 `lllyp78/sfc-advisor` 的 main 分支 → GitHub Actions 自动发布到 Pages。提交前确认没有把高德 key、视觉 API key、测试数据写进仓库文件（key 只在用户浏览器 localStorage）。
 
 ## 最近更新记录
+- 2026-12-20 v0.2.7：第四阶段（路线图 + 组合记账 + 实测校准）全落地——
+  ① `RouteMap.vue`：离线零依赖 SVG 路线示意图（蓝虚线原计划、绿实线拼单顺序、编号标注起终与各单上下车点）；
+  ② 组合方案一键记账与防重复：`store.js` 新增 `addRecordsFromCombo`（共享电费/高速费/里程/时长均摊、各单分平台记收入）与 `isOrderRecorded`（单笔与组合均防重复记账）；
+  ③ 参数实测校准：`stats.js` 新增 `calibrationSummary`，`RecordsView` 基于已完成流水展示实测每公里电费与各平台扣点，支持一键校准到设置。169 个测试全绿。
 - 2026-12-20 v0.2.6：第三阶段（提升效率）全落地——
   ① 跨页自动重算：`CombineView` 内存缓存上次求解签名与结果，切到「设置」改参数再回来自动重算，未改参则秒恢复上次结果；
   ② 无解放宽建议：`planner.js` 无解时输出 `suggestions`（差多少利润 / 需放宽几公里绕路 / 需推迟几分钟到达 / 关闭高速费过滤等），`CombineView` 一键「应用建议」并重算；

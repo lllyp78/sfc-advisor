@@ -63,6 +63,8 @@ export function blankOrder() {
 export function blankRecord() {
   return {
     id: uid('r'),
+    orderId: '', // 关联的候选订单 ID（用于防重复记账）
+    comboGroupId: '', // 同一趟拼单组合的分组 ID
     createdAt: Date.now(),
     platform: 'didi',
     originText: '',
@@ -465,11 +467,17 @@ export function recalcRecord(rec) {
   return rec.netIncome;
 }
 
+export function isOrderRecorded(orderId) {
+  if (!orderId) return false;
+  return state.records.some((r) => r.orderId === orderId && r.status !== 'cancelled');
+}
+
 export function addRecordFromOrder(order) {
   const ev = order.evaluation;
   const rec = reactive({
     ...blankRecord(),
     id: uid('r'),
+    orderId: order.id || '',
     createdAt: Date.now(),
     platform: order.platform,
     originText: order.originText,
@@ -489,6 +497,77 @@ export function addRecordFromOrder(order) {
   recalcRecord(rec);
   state.records.unshift(rec);
   return rec;
+}
+
+/**
+ * 组合方案一键记账：按各订单平台分记收入与服务费，共享的电费/高速费/里程/时长按单均摊（首单补余数），自动跳过已记账订单。
+ */
+export function addRecordsFromCombo(combo, ordersSnap) {
+  if (!combo || !Array.isArray(combo.orderIdxs) || !combo.orderIdxs.length) {
+    return { added: [], skipped: 0 };
+  }
+  const groupId = uid('cg');
+  const totalOrders = combo.orderIdxs.length;
+  const totalElec = round2((Number(combo.elecFull) || 0) + (Number(combo.returnCost) || 0));
+  const totalHw = round2(Number(combo.hwSelf) || 0);
+  const totalKm = round2(Number(combo.totalKm) || 0);
+  const totalMin = Math.round(Number(combo.totalTimeMin) || 0);
+  const totalEmptyKm = round2(Number(combo.returnKm) || 0);
+
+  const added = [];
+  let skipped = 0;
+  let elecUsed = 0;
+  let hwUsed = 0;
+  let kmUsed = 0;
+  let minUsed = 0;
+  let emptyUsed = 0;
+
+  combo.orderIdxs.forEach((idx, pos) => {
+    const o = ordersSnap[idx];
+    if (!o) return;
+    const isLast = pos === totalOrders - 1;
+    const elecPart = isLast ? round2(totalElec - elecUsed) : round2(totalElec / totalOrders);
+    const hwPart = isLast ? round2(totalHw - hwUsed) : round2(totalHw / totalOrders);
+    const kmPart = isLast ? round2(totalKm - kmUsed) : round2(totalKm / totalOrders);
+    const minPart = isLast ? Math.max(0, totalMin - minUsed) : Math.round(totalMin / totalOrders);
+    const emptyPart = isLast ? round2(totalEmptyKm - emptyUsed) : round2(totalEmptyKm / totalOrders);
+    elecUsed = round2(elecUsed + elecPart);
+    hwUsed = round2(hwUsed + hwPart);
+    kmUsed = round2(kmUsed + kmPart);
+    minUsed += minPart;
+    emptyUsed = round2(emptyUsed + emptyPart);
+
+    if (o.id && isOrderRecorded(o.id)) {
+      skipped += 1;
+      return;
+    }
+    const rec = reactive({
+      ...blankRecord(),
+      id: uid('r'),
+      orderId: o.id || '',
+      comboGroupId: groupId,
+      createdAt: Date.now(),
+      platform: o.platform || 'other',
+      originText: o.originText || '',
+      destText: o.destText || '',
+      departTime: o.departTime || '',
+      passengers: Number(o.passengers) || 1,
+      price: Number(o.price) || 0,
+      fee: platformFee(o, state.settings),
+      highwaySelf: hwPart,
+      elecCost: elecPart,
+      distanceKm: kmPart,
+      durationMin: minPart,
+      emptyKm: emptyPart,
+      status: 'planned',
+      note: totalOrders > 1 ? `拼单组合（共${totalOrders}单）` : '',
+    });
+    recalcRecord(rec);
+    state.records.unshift(rec);
+    added.push(rec);
+  });
+
+  return { added, skipped };
 }
 
 export function updateRecord(id, patch) {

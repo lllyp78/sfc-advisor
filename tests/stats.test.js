@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { summarize, dailySeries, weekRange, monthRange, dayKey, DAY_MS } from '../src/core/stats.js';
+import { summarize, dailySeries, calibrationSummary, weekRange, monthRange, dayKey, DAY_MS } from '../src/core/stats.js';
 
 const NOW = new Date(2026, 11, 19, 12, 0, 0).getTime(); // 2026-12-19 周六 12:00 本地时间
 
@@ -91,5 +91,20 @@ describe('dailySeries', () => {
     expect(s[13].count).toBe(2);
     expect(s[11].net).toBe(50);
     expect(s[0].date).toBe('2026-12-06');
+  });
+});
+
+describe('calibrationSummary', () => {
+  it('按已完成流水计算实际平均平台费率与每公里电费', () => {
+    const c = calibrationSummary([
+      rec({ platform: 'didi', price: 100, fee: 8, elecCost: 15, distanceKm: 100 }),
+      rec({ platform: 'didi', price: 100, fee: 10, elecCost: 15, distanceKm: 100 }),
+      rec({ platform: 'hello', price: 80, fee: 12, elecCost: 12, distanceKm: 100 }),
+      rec({ status: 'planned', platform: 'didi', price: 100, fee: 50, elecCost: 99, distanceKm: 10 }), // 未完成不计
+    ]);
+    expect(c.doneCount).toBe(3);
+    expect(c.platformRates.didi).toBe(9); // (8+10)/200 = 9%
+    expect(c.platformRates.hello).toBe(15); // 12/80 = 15%
+    expect(c.costPerKm).toBe(0.14); // 42/300 = 0.14
   });
 });

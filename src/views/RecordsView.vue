@@ -1,7 +1,7 @@
 <script setup>
 import { ref, computed } from 'vue';
 import { state, updateRecord, removeRecord } from '../store.js';
-import { summarize, dailySeries, weekRange, monthRange } from '../core/stats.js';
+import { summarize, dailySeries, weekRange, monthRange, calibrationSummary } from '../core/stats.js';
 import { PLATFORM_MAP, platformName } from '../core/defaults.js';
 import { yuan, fmtMin, fmtDateTime, STATUS_META } from '../format.js';
 import DailyBars from '../components/DailyBars.vue';
@@ -17,6 +17,19 @@ const rangeObj = computed(() => {
 });
 const stats = computed(() => summarize(state.records, rangeObj.value.from, rangeObj.value.to));
 const series = computed(() => dailySeries(state.records, 14, now.value));
+const cal = computed(() => calibrationSummary(state.records));
+const calMsg = ref('');
+
+function applyCalibration() {
+  const c = cal.value;
+  if (!c.doneCount) return;
+  if (c.costPerKm && c.costPerKm > 0) state.settings.costPerKm = c.costPerKm;
+  for (const [k, rate] of Object.entries(c.platformRates)) {
+    if (state.settings.platforms[k]) state.settings.platforms[k].feeRate = rate;
+  }
+  calMsg.value = '已按已完成流水更新设置里的电费与平台费率';
+  setTimeout(() => (calMsg.value = ''), 2800);
+}
 
 const platformRows = computed(() => {
   const s = stats.value;
@@ -103,6 +116,21 @@ function platOf(key) {
       </div>
       <div class="share-track"><div class="share-fill" :style="{ width: (p.share * 100) + '%' }"></div></div>
     </div>
+  </div>
+
+  <div v-if="cal.doneCount > 0" class="card col">
+    <div class="card-title">
+      <h2>参数校准建议</h2>
+      <span class="sub">基于 {{ cal.doneCount }} 单已完成</span>
+    </div>
+    <div class="hint" style="line-height: 1.6">
+      <template v-if="cal.costPerKm">实测每公里电费约 <b>¥{{ cal.costPerKm }}</b>（当前设置 ¥{{ state.settings.costPerKm }}）<br /></template>
+      <template v-for="(rate, k) in cal.platformRates" :key="k">
+        {{ platformName(k) }}实测扣点约 <b>{{ rate }}%</b>（当前 {{ state.settings.platforms[k]?.feeRate ?? 10 }}%） ·
+      </template>
+    </div>
+    <div v-if="calMsg" class="notice info">{{ calMsg }}</div>
+    <button class="btn sm soft" @click="applyCalibration">⚙️ 一键校准到设置</button>
   </div>
 
   <section class="col">

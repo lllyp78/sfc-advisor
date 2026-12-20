@@ -10,10 +10,11 @@ const combineCache = {
 
 <script setup>
 import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue';
-import { state, solveCombos, toggleOrderLock } from '../store.js';
+import { state, solveCombos, toggleOrderLock, addRecordsFromCombo, isOrderRecorded } from '../store.js';
 import { PLATFORM_MAP } from '../core/defaults.js';
 import { OBJECTIVES } from '../core/planner.js';
 import { yuan, fmtMin, addMinToClock, VERDICT_META } from '../format.js';
+import RouteMap from '../components/RouteMap.vue';
 
 const MAX_SELECT = 30;
 const selected = ref([]);
@@ -21,6 +22,8 @@ const constraintsOpen = ref(false);
 const computing = ref(false);
 const hasRun = ref(false);
 const expandedPlans = ref(new Set([0]));
+const toast = ref('');
+let toastTimer = null;
 const progress = ref({ phase: '', done: 0, total: 0 });
 const error = ref('');
 const results = ref(null); // { plans: [{combo, orders}], excluded, skipped, warnings, suggestions, lockedBase, stats, snap }
@@ -178,6 +181,25 @@ function applySuggestion(s) {
   run();
 }
 
+function flash(msg) {
+  toast.value = msg;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (toast.value = ''), 2800);
+}
+
+function isComboRecorded(item) {
+  return item.combo.orderIdxs.every((idx) => isOrderRecorded(item.orders[idx]?.id));
+}
+
+function recordCombo(item) {
+  const { added, skipped } = addRecordsFromCombo(item.combo, item.orders);
+  if (added.length) {
+    flash(`已一键记入 ${added.length} 条流水${skipped ? `（跳过 ${skipped} 条已记账）` : ''} → 到「记录」页查看`);
+  } else {
+    flash('该方案里的订单均已记入流水，无需重复记账');
+  }
+}
+
 function toggleLock(id) {
   toggleOrderLock(id);
   if (!selected.value.includes(id) && selected.value.length < MAX_SELECT) {
@@ -225,6 +247,8 @@ async function run() {
       platform: o.platform,
       originText: o.originText,
       destText: o.destText,
+      origin: o.origin ? { lng: o.origin.lng, lat: o.origin.lat } : null,
+      dest: o.dest ? { lng: o.dest.lng, lat: o.dest.lat } : null,
       departDay: o.departDay || 'today',
       departTime: o.departTime,
       departEnd: o.departEnd || '',
@@ -431,6 +455,8 @@ const otherCount = computed(() => {
     <div v-if="computing && progress.total" class="hint" style="text-align: center">{{ progressText }}</div>
   </div>
 
+  <div v-if="toast" class="notice info">{{ toast }}</div>
+
   <div v-if="error" class="notice err">{{ error }}</div>
 
   <div v-if="results && results.warnings && results.warnings.length" class="notice">
@@ -524,7 +550,20 @@ const otherCount = computed(() => {
         </div>
 
         <div class="divider"></div>
-        <div class="field-label">建议接送顺序</div>
+        <RouteMap :trip="state.trip" :stops="item.combo.stops" :orders="item.orders" />
+
+        <div class="divider"></div>
+        <div class="row-between">
+          <div class="field-label">建议接送顺序</div>
+          <button
+            class="btn sm"
+            :class="isComboRecorded(item) ? 'ghost' : 'soft'"
+            :disabled="isComboRecorded(item)"
+            @click="recordCombo(item)"
+          >
+            {{ isComboRecorded(item) ? '✓ 已记入流水' : '📒 方案一键记账' }}
+          </button>
+        </div>
         <div class="step-list">
           <div class="step">
             <span class="no drop">起</span>

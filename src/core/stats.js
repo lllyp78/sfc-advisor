@@ -90,3 +90,39 @@ export function dailySeries(records, days = 14, nowMs = Date.now()) {
   }
   return out;
 }
+
+/**
+ * 基于已完成流水计算实际参数校准建议：各平台实际平均扣点（%）与实际每公里电费（元/km）
+ */
+export function calibrationSummary(records) {
+  const done = (records || []).filter((r) => r.status === 'done');
+  const platAgg = {};
+  let kmSum = 0;
+  let elecSum = 0;
+  for (const r of done) {
+    const price = Number(r.price) || 0;
+    const fee = Number(r.fee) || 0;
+    if (price > 0 && fee >= 0) {
+      const k = r.platform || 'other';
+      if (!platAgg[k]) platAgg[k] = { price: 0, fee: 0, count: 0 };
+      platAgg[k].price += price;
+      platAgg[k].fee += fee;
+      platAgg[k].count += 1;
+    }
+    const km = Number(r.distanceKm) || 0;
+    const elec = Number(r.elecCost) || 0;
+    if (km > 0 && elec > 0) {
+      kmSum += km;
+      elecSum += elec;
+    }
+  }
+  const platformRates = {};
+  for (const [k, v] of Object.entries(platAgg)) {
+    if (v.price > 0) platformRates[k] = round2((v.fee / v.price) * 100);
+  }
+  return {
+    doneCount: done.length,
+    costPerKm: kmSum > 0 ? round2(elecSum / kmSum) : null,
+    platformRates,
+  };
+}

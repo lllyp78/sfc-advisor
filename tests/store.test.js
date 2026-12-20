@@ -5,6 +5,8 @@ import {
   findDuplicateOrder,
   solveCombos,
   addRecordFromOrder,
+  addRecordsFromCombo,
+  isOrderRecorded,
   evaluateOrderItem,
   updateRecord,
   exportData,
@@ -127,5 +129,20 @@ describe('store 集成流程（估算模式 + 新求解器）', () => {
     } finally {
       state.ui.conservativeReturn = false;
     }
+  });
+
+  it('组合一键记账：共享成本分摊且防重复记账', () => {
+    const o1 = { id: 'combo-o1', platform: 'didi', originText: 'A', destText: 'B', price: 100, passengers: 1 };
+    const o2 = { id: 'combo-o2', platform: 'hello', originText: 'C', destText: 'D', price: 80, passengers: 1 };
+    const combo = { orderIdxs: [0, 1], elecFull: 20, returnCost: 0, hwSelf: 10, totalKm: 100, totalTimeMin: 90, returnKm: 0 };
+    const r1 = addRecordsFromCombo(combo, [o1, o2]);
+    expect(r1.added.length).toBe(2);
+    expect(r1.skipped).toBe(0);
+    expect(isOrderRecorded('combo-o1')).toBe(true);
+    expect(isOrderRecorded('combo-o2')).toBe(true);
+    // 再次点击应全部跳过，不重复记账
+    const r2 = addRecordsFromCombo(combo, [o1, o2]);
+    expect(r2.added.length).toBe(0);
+    expect(r2.skipped).toBe(2);
   });
 });
