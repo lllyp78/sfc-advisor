@@ -7,6 +7,8 @@ import {
   updateOrder,
   removeOrder,
   clearOrders,
+  findDuplicateOrder,
+  toggleOrderLock,
   evaluateAll,
   addRecordFromOrder,
   consumePendingImport,
@@ -76,6 +78,7 @@ function toOrderFields(parsed, rawText) {
     platform: defaultPlat(parsed.platform),
     originText: parsed.origin || '',
     destText: parsed.dest || '',
+    departDay: parsed.departDay === 'tomorrow' ? 'tomorrow' : 'today',
     departTime: parsed.departTime || '',
     departEnd: parsed.departEnd || '',
     passengers: parsed.passengers || 1,
@@ -164,6 +167,10 @@ function onSave(fields) {
     updateOrder(editingId.value, fields);
     flash('已更新并重新评估');
   } else {
+    const dup = findDuplicateOrder(fields);
+    if (dup && !confirm(`已有相似订单（${dup.originText} → ${dup.destText}，¥${dup.price}），仍要重复录入吗？`)) {
+      return;
+    }
     addOrder(fields);
   }
   formOpen.value = false;
@@ -176,10 +183,12 @@ function onEdit(order) {
     platform: order.platform,
     originText: order.originText,
     destText: order.destText,
+    departDay: order.departDay || 'today',
     departTime: order.departTime,
     departEnd: order.departEnd || '',
     passengers: order.passengers,
     seatType: order.seatType || '',
+    status: order.status || 'candidate',
     price: order.price,
     highwayFee: order.highwayFee,
     highwayBy: order.highwayBy,
@@ -244,11 +253,12 @@ async function onFile(e) {
       openFromParsed(orders[0], '[截图识别]');
       return;
     }
-    // 多单 / 多图 → 进轻量批量确认清单
-    batchItems.value = orders.map((o) => ({
-      checked: true,
-      data: toOrderFields(o, '[截图识别]'),
-    }));
+    // 多单 / 多图 → 进轻量批量确认清单（已在列表里的重复单默认取消勾选并标「已存在」）
+    batchItems.value = orders.map((o) => {
+      const data = toOrderFields(o, '[截图识别]');
+      const exists = !!findDuplicateOrder(data);
+      return { checked: !exists, exists, data };
+    });
     batchTrip.value = trip && (trip.origin || trip.dest) ? trip : null;
     batchSyncTrip.value = !!(batchTrip.value && (!state.trip.originText || !state.trip.destText));
     batchOpen.value = true;
@@ -364,6 +374,7 @@ function goCombine() {
       @edit="onEdit(o)"
       @remove="onRemove(o)"
       @record="onRecord(o)"
+      @toggle-lock="toggleOrderLock(o.id)"
     />
   </section>
 
@@ -401,6 +412,8 @@ function goCombine() {
               <span class="plat" style="font-size: 12px">
                 <span class="dot" :style="{ background: platOf(item.data.platform).color }">{{ platOf(item.data.platform).short }}</span>
               </span>
+              <span v-if="item.exists" class="pill plain">已存在</span>
+              <span v-if="item.data.departDay === 'tomorrow'" class="pill fair">明天</span>
               <span v-if="item.data.departTime" class="pill plain">{{ item.data.departTime }}{{ item.data.departEnd ? '-' + item.data.departEnd : '' }}</span>
               <span v-if="item.data.seatType === 'exclusive'" class="pill bad">独享</span>
               <span v-if="item.data.paid" class="pill good">已支付</span>

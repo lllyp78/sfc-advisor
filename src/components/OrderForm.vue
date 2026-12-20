@@ -15,10 +15,12 @@ const draft = reactive({
   origin: null,
   destText: '',
   dest: null,
+  departDay: 'today',
   departTime: '',
   departEnd: '',
   passengers: 1,
   seatType: '',
+  status: 'candidate',
   price: '',
   highwayFee: '',
   highwayBy: 'passenger',
@@ -37,10 +39,12 @@ function save() {
     platform: draft.platform,
     originText: draft.originText.trim(),
     destText: draft.destText.trim(),
+    departDay: draft.departDay === 'tomorrow' ? 'tomorrow' : 'today',
     departTime: draft.departTime || '',
     departEnd: draft.departEnd || '',
     passengers: Math.min(4, Math.max(1, Number(draft.passengers) || 1)),
     seatType: ['share', 'exclusive'].includes(draft.seatType) ? draft.seatType : '',
+    status: ['candidate', 'locked', 'ignored'].includes(draft.status) ? draft.status : 'candidate',
     price: Number(draft.price) || 0,
     highwayFee: Number(draft.highwayFee) || 0,
     highwayBy: draft.highwayBy || 'passenger',
@@ -98,6 +102,14 @@ function save() {
             placeholder="如 南京南站"
             @update:place="draft.dest = $event"
           />
+        </div>
+      </div>
+
+      <div class="field">
+        <span class="field-label">出发日期</span>
+        <div class="seg">
+          <button class="seg-btn" :class="{ active: draft.departDay !== 'tomorrow' }" @click="draft.departDay = 'today'">今天</button>
+          <button class="seg-btn" :class="{ active: draft.departDay === 'tomorrow' }" @click="draft.departDay = 'tomorrow'">明天</button>
         </div>
       </div>
 

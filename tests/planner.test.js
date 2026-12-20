@@ -12,7 +12,7 @@ function makeWorld(orders, baseSettings = {}) {
   for (const o of orders) coords.push([o.px, o.py], [o.dx, o.dy]);
   const dist = (i, j) => Math.hypot(coords[i][0] - coords[j][0], coords[i][1] - coords[j][1]);
   const getLeg = (a, b) => ({ distanceKm: dist(a, b), durationMin: dist(a, b) });
-  const settings = mergeSettings({ ...DEFAULT_SETTINGS, seats: 3, maxDetourKm: 15, minHourly: 30, minProfit: 0, maxTotalKm: 0, maxOrders: 3, latestArrival: '', objective: 'net', avoidDriverToll: false, timeWindowMin: 30, ...baseSettings });
+  const settings = mergeSettings({ ...DEFAULT_SETTINGS, seats: 3, maxDetourKm: 15, minHourly: 30, minProfit: 0, maxTotalKm: 0, maxOrders: 3, latestArrival: '', objective: 'net', avoidDriverToll: false, timeWindowMin: 30, stopBufferMin: 0, maxPaxDetourRatio: 0, ...baseSettings });
   const norm = orders.map((o) => ({ platform: 'didi', price: 50, passengers: 1, departTime: '', highwayFee: 0, highwayBy: 'passenger', ...o }));
   return { orders: norm, getLeg, settings };
 }
@@ -414,5 +414,58 @@ describe('planCombos：载客等待上限 & 零金额车主高速费', () => {
     const r = planCombos({ trip: { departTime: '' }, orders: w.orders, getLeg: w.getLeg, settings: w.settings });
     expect(r.excluded.map((e) => e.idx)).toEqual([0]);
     expect(r.plans.every((p) => !p.orderIdxs.includes(0))).toBe(true);
+  });
+});
+
+describe('planCombos：Phase 1 & 2（锁定已接单 / 增量收益 / 跨日期 / 乘客体验 / 缓冲）', () => {
+  it('锁定已接单：所有方案必含锁定单，且给出加单增量分析 delta', () => {
+    const L = { px: 10, py: 0, dx: 60, dy: 0, price: 60, locked: true };
+    const C = { px: 55, py: 0, dx: 95, dy: 0, price: 50 };
+    const w = makeWorld([L, C]);
+    const r = planCombos({ trip: { departTime: '' }, orders: w.orders, getLeg: w.getLeg, settings: w.settings });
+    expect(r.lockedBase).toBeTruthy();
+    expect(r.plans.length).toBe(2); // [0,1] 和 [0]，不包含单独 [1]
+    expect(r.plans.every((p) => p.orderIdxs.includes(0))).toBe(true);
+    const combo = r.plans.find((p) => p.orderIdxs.length === 2);
+    expect(combo.delta).toBeTruthy();
+    expect(combo.delta.addedIdxs).toEqual([1]);
+    expect(combo.delta.netDiff).toBeCloseTo(45, 1); // 50 - 5 服务费（零绕路）
+    expect(combo.delta.seatsLeft).toBe(1);
+  });
+
+  it('跨日期：今天白天的行程自动排除明天订单；21:00 后跨夜允许', () => {
+    const tm = { ...A, departDay: 'tomorrow', departTime: '08:20' };
+    const w = makeWorld([tm, B]);
+    const rDay = planCombos({ trip: { departTime: '13:00', departDay: 'today' }, orders: w.orders, getLeg: w.getLeg, settings: w.settings });
+    expect(rDay.excluded.some((e) => e.idx === 0 && e.reason.includes('明天'))).toBe(true);
+    expect(rDay.plans.every((p) => !p.orderIdxs.includes(0))).toBe(true);
+
+    const tmNight = { ...A, departDay: 'tomorrow', departTime: '00:30' };
+    const wNight = makeWorld([tmNight]);
+    const rNight = planCombos({ trip: { departTime: '23:30', departDay: 'today' }, orders: wNight.orders, getLeg: wNight.getLeg, settings: wNight.settings });
+    expect(rNight.plans.length).toBe(1);
+  });
+
+  it('stopBufferMin 计入上下车时间；maxPaxDetourRatio 拦截乘客超长绕路', () => {
+    const wBuf = makeWorld([A], { stopBufferMin: 3 });
+    const rBuf = planCombos({ trip: { departTime: '' }, orders: wBuf.orders, getLeg: wBuf.getLeg, settings: wBuf.settings });
+    expect(rBuf.plans[0].totalTimeMin).toBe(106); // 100 + 3(接) + 3(送)
+
+    // P1 从 10→30（直达 20 分），若中途绕去接送 P2（30→80 再回来），乘车时间超 1.5 倍应被拦
+    const P1 = { px: 10, py: 0, dx: 30, dy: 0, price: 40 };
+    const P2 = { px: 15, py: 20, dx: 25, dy: 20, price: 40 };
+    const wRatio = makeWorld([P1, P2], { maxDetourKm: 80, maxPaxDetourRatio: 1.5 });
+    const rRatio = planCombos({ trip: { departTime: '' }, orders: wRatio.orders, getLeg: wRatio.getLeg, settings: wRatio.settings });
+    // 不能先接 P1 再去绕 P2 再送 P1（P1 乘车时间会远超 30 分），只允许先送完 P1 再接 P2 或单跑
+    const two = rRatio.plans.find((p) => p.orderIdxs.length === 2);
+    if (two) {
+      expect(two.paxDelays[0]).toBeLessThanOrEqual(10);
+    }
+  });
+
+  it('设了最晚到达但没填计划出发时间 → 返回 warnings 提示', () => {
+    const w = makeWorld([A], { latestArrival: '09:00' });
+    const r = planCombos({ trip: { departTime: '' }, orders: w.orders, getLeg: w.getLeg, settings: w.settings });
+    expect(r.warnings.some((s) => s.includes('计划出发时间'))).toBe(true);
   });
 });

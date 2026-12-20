@@ -204,7 +204,41 @@ describe('evaluateOrder 时间段订单', () => {
       legs,
       settings,
     });
+    expect(r.tollRisk).toBe(true);
     expect(r.reasons.join(' ')).toContain('高速费');
     expect(r.reasons.join(' ')).toContain('未填金额');
+  });
+
+  it('同城距离为 0km → distanceUnreliable=true，不虚报天价时薪，不给 good', () => {
+    const zeroLegs = makeLegs({ base: [0, 0], pickup: [0, 0], ride: [0, 0], dropoff: [0, 0] });
+    const r = evaluateOrder({ order: { ...baseOrder, price: 45 }, trip, legs: zeroLegs, settings });
+    expect(r.distanceUnreliable).toBe(true);
+    expect(r.hourly).toBe(0);
+    expect(r.verdict).toBe('fair');
+    expect(r.reasons.join(' ')).toContain('0km');
+  });
+
+  it('单单评估校验座位数：4 人单在 3 座车下判 bad', () => {
+    const r = evaluateOrder({ order: { ...baseOrder, passengers: 4, price: 300 }, trip, legs, settings });
+    expect(r.verdict).toBe('bad');
+    expect(r.reasons.join(' ')).toContain('座位');
+  });
+
+  it('保守返程同时计入返程里程与用时，时薪真实下降', () => {
+    const a = evaluateOrder({ order: baseOrder, trip, legs, settings });
+    const b = evaluateOrder({ order: baseOrder, trip, legs, settings, conservativeReturn: true });
+    expect(b.returnKm).toBe(100);
+    expect(b.returnMin).toBe(90);
+    expect(b.totalKm).toBe(a.totalKm + 100);
+    expect(b.totalTimeMin).toBe(a.totalTimeMin + 90);
+    expect(b.hourly).toBeLessThan(a.hourly * 0.6);
+  });
+
+  it('设置 defaultHighwayFee 时，未填金额的车主高速费按默认估算扣减', () => {
+    const s2 = mergeSettings({ ...DEFAULT_SETTINGS, defaultHighwayFee: 50 });
+    const r = evaluateOrder({ order: { ...baseOrder, highwayFee: 0, highwayBy: 'driver' }, trip, legs, settings: s2 });
+    expect(r.highwaySelf).toBe(50);
+    expect(r.tollEstimated).toBe(true);
+    expect(r.tollRisk).toBe(false);
   });
 });

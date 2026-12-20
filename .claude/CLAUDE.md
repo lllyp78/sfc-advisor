@@ -34,6 +34,9 @@
 11. 部署：仓库 `lllyp78/sfc-advisor` 的 main 分支 → GitHub Actions 自动发布到 Pages。提交前确认没有把高德 key、视觉 API key、测试数据写进仓库文件（key 只在用户浏览器 localStorage）。
 
 ## 最近更新记录
+- 2026-12-20 v0.2.5：第一+第二阶段（算准+动态凑单）全落地——
+  ① P0 算账纠偏：同城 0km 不再虚报天价时薪（`distanceUnreliable` 降级 `fair`）；单单评估共用座位数硬约束；全渠道录入去重（`findDuplicateOrder`）；保守返程同时计入返程里程/时长/电费且记入流水与评估净利完全一致；新增 `departDay` 区分今/明天并拦截跨日误拼；`defaultHighwayFee` 估算未知车主高速费并标 `tollRisk`；设最晚到达但缺出发时间时内联提醒补填；
+  ② P1 动态凑单：订单支持「🔒 锁定已接」（求解必含锁定单）；锁定后每个加单方案附带「多接这一单值不值」增量分析（多赚/多跑/多花/增量时薪/已接乘客延迟/剩座）；新增 `stopBufferMin`（默认 3 分）与 `maxPaxDetourRatio`（默认 1.5 倍）；单笔地址解析失败自动跳过不阻塞整批求解。166 个测试全绿。
 - 2026-12-20 v0.2.4：实战体验优化两步全落地——
   ① 批量识图与硬伤修复：`vision.js` 改为提取列表图全部可见订单 + 顶部常用路线、`recognizeOrderImages` 多图并行（并发 3）+ 自动去重 + `cleanAddressText` 清理省略号/残缺括号；`EvaluateView` 支持 `multiple` 选图、进度条与轻量「批量确认清单」（含价格被遮挡提示、一键同步行程）；
   ② 算账与凑单纠偏：`parser.js` / `vision.js` 把「不出高速费」识别为 `driver`（车主承担），`pricing.js` 对车主承担但未填金额给醒目提醒；`planner.js` 新增 `maxOnboardWaitMin`（默认 20 分，车上已有乘客时禁止长时间干等），并修复 `avoidDriverToll` 对零金额车主高速费漏放；

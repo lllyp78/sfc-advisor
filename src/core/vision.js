@@ -6,6 +6,7 @@ const PROMPT = `顺风车截图解析器。提取图中**所有可见订单**，
 每单字段严格来自同一卡片，不跨单拼凑：
 - p:平台(didi/dida/hello/gaode，看不出省略)
 - a:起点, b:终点(截断省略号可保留前缀)
+- d:日期("tm"明天/次日；今天省略)
 - s:出发开始HH:mm, e:出发结束HH:mm(单时间省略e)
 - n:人数(1人省略)
 - st:拼座("s"愿拼/"e"独享)
@@ -123,6 +124,7 @@ function expandShortOrder(obj) {
     platform: obj.platform ?? obj.p,
     origin: obj.origin ?? obj.a,
     dest: obj.dest ?? obj.b,
+    departDay: obj.departDay ?? (obj.d === 'tm' || obj.d === 'tomorrow' || /明天|次日/.test(String(obj.d || '')) ? 'tomorrow' : undefined),
     departTime: obj.departTime ?? obj.s,
     departEnd: obj.departEnd ?? obj.e,
     passengers: obj.passengers ?? obj.n,
@@ -187,6 +189,7 @@ export function normalizeVisionResult(rawObj) {
   }
 
   // 扩展字段：仅在源数据包含时附带，保持基础结构兼容
+  if (obj.departDay === 'tomorrow') out.departDay = 'tomorrow';
   if (typeof obj.paid === 'boolean') out.paid = obj.paid;
   else if (/已支付|立即同行/.test(out.note)) out.paid = true;
   const bonus = posNumOrNull(obj.bonus);

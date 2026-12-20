@@ -126,5 +126,11 @@ describe('滴滴顺风车车主端截图/OCR 文本（真实格式）', () => {
     expect(r.price).toBe(95.9);
     expect(r.highwayFee).toBeNull();
     expect(r.highwayBy).toBe('driver');
+    expect(r.departDay).toBe('today');
+  });
+
+  it('识别"明天/明早"日期标签', () => {
+    expect(parseOrderText('明天08:20 从杭州到南京 128元').departDay).toBe('tomorrow');
+    expect(parseOrderText('明早8:05 苏州 → 上海 ¥95').departDay).toBe('tomorrow');
   });
 });

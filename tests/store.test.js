@@ -1,5 +1,14 @@
 import { describe, it, expect, beforeAll } from 'vitest';
-import { state, addOrder, solveCombos, addRecordFromOrder, updateRecord, exportData } from '../src/store.js';
+import {
+  state,
+  addOrder,
+  findDuplicateOrder,
+  solveCombos,
+  addRecordFromOrder,
+  evaluateOrderItem,
+  updateRecord,
+  exportData,
+} from '../src/store.js';
 
 // 注意：这个测试在 node 环境跑，store 检测不到 localStorage 时会跳过持久化，逻辑照常可用
 describe('store 集成流程（估算模式 + 新求解器）', () => {
@@ -92,5 +101,31 @@ describe('store 集成流程（估算模式 + 新求解器）', () => {
     const parsed = JSON.parse(json);
     expect(parsed.app).toBe('sfc-advisor');
     expect(parsed.orders.length).toBe(2);
+  });
+
+  it('findDuplicateOrder 检测重复单；单笔地址异常不阻塞其余订单求解', async () => {
+    const dup = findDuplicateOrder({ originText: '杭州东站', destText: '南京南站', departTime: '18:30', price: 128 });
+    expect(dup).toBeTruthy();
+
+    const bad = addOrder({ platform: 'didi', originText: '湖畔小区', destText: '南京南站', departTime: '18:30', passengers: 1, price: 88 });
+    await new Promise((r) => setTimeout(r, 30));
+    const good = state.orders.find((o) => o.originText === '杭州东站');
+    const res = await solveCombos([bad, good]);
+    expect(res.skipped.length).toBe(1);
+    expect(res.skipped[0].order.id).toBe(bad.id);
+    expect(res.plans.length).toBe(1);
+  });
+
+  it('开启返程空驶后，记入流水的净收益与评估全程净赚完全一致', async () => {
+    state.ui.conservativeReturn = true;
+    try {
+      const good = state.orders.find((o) => o.originText === '杭州东站');
+      await evaluateOrderItem(good);
+      const rec = addRecordFromOrder(good);
+      expect(rec.emptyKm).toBeGreaterThan(0);
+      expect(rec.netIncome).toBeCloseTo(good.evaluation.netFull, 2);
+    } finally {
+      state.ui.conservativeReturn = false;
+    }
   });
 });

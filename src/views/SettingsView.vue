@@ -107,9 +107,25 @@ async function testRoute() {
     </div>
     <div class="row">
       <div class="field">
+        <label>上下车缓冲（分，0=不限）</label>
+        <input class="input" type="number" inputmode="numeric" step="1" min="0" max="15" v-model.number="state.settings.stopBufferMin" />
+      </div>
+      <div class="field">
+        <label>乘客绕路倍率（0=不限）</label>
+        <input class="input" type="number" inputmode="decimal" step="0.1" min="0" max="3" v-model.number="state.settings.maxPaxDetourRatio" />
+      </div>
+    </div>
+    <div class="row">
+      <div class="field">
+        <label>默认高速费估算（元，0=不估）</label>
+        <input class="input" type="number" inputmode="decimal" step="5" min="0" v-model.number="state.settings.defaultHighwayFee" />
+      </div>
+      <div class="field">
         <label>估算系数（直线→驾驶）</label>
         <input class="input" type="number" inputmode="decimal" step="0.05" min="1" max="2" v-model.number="state.settings.routeFactor" />
       </div>
+    </div>
+    <div class="row">
       <div class="field">
         <label>默认平台（识图兜底）</label>
         <select class="input" v-model="state.settings.defaultPlatform">

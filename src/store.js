@@ -35,10 +35,12 @@ export function blankOrder() {
     destText: '',
     origin: null,
     dest: null,
+    departDay: 'today', // 'today' 今天 / 'tomorrow' 明天
     departTime: '',
     departEnd: '', // 出发时间段结束（"今天16:35-16:50" 的 16:50）；空 = 单时间点
     passengers: 1,
     seatType: '', // 'share' 愿拼（可拼座） / 'exclusive' 独享（独占整趟，不能和其他单拼） / '' 未指定
+    status: 'candidate', // 'candidate' 候选 / 'locked' 已接锁定 / 'ignored' 暂不参与
     price: 0,
     highwayFee: 0,
     highwayBy: 'passenger', // passenger 乘客出 / split 平摊 / driver 车主出 / negotiable 可协商（按乘客承担、不计成本）
@@ -246,6 +248,40 @@ export async function evaluateOrderItem(order) {
   }
 }
 
+export function findDuplicateOrder(fields, ignoreId = null) {
+  const norm = (s) => String(s || '').replace(/[·\s]/g, '').slice(0, 12);
+  const o1 = norm(fields?.originText ?? fields?.origin);
+  const d1 = norm(fields?.destText ?? fields?.dest);
+  const t1 = String(fields?.departTime || '');
+  const day1 = fields?.departDay || 'today';
+  const p1 = Number(fields?.price) || 0;
+  if (!o1 || !d1) return null;
+  return (
+    state.orders.find((o) => {
+      if (ignoreId && o.id === ignoreId) return false;
+      return (
+        norm(o.originText) === o1 &&
+        norm(o.destText) === d1 &&
+        (o.departTime || '') === t1 &&
+        (o.departDay || 'today') === day1 &&
+        Math.abs((Number(o.price) || 0) - p1) < 0.01
+      );
+    }) || null
+  );
+}
+
+export function setOrderStatus(id, status) {
+  const order = state.orders.find((o) => o.id === id);
+  if (!order) return;
+  order.status = ['candidate', 'locked', 'ignored'].includes(status) ? status : 'candidate';
+}
+
+export function toggleOrderLock(id) {
+  const order = state.orders.find((o) => o.id === id);
+  if (!order) return;
+  order.status = order.status === 'locked' ? 'candidate' : 'locked';
+}
+
 export function addOrder(fields) {
   const order = reactive({
     ...blankOrder(),
@@ -338,27 +374,52 @@ export async function solveCombos(selectedOrders, onProgress) {
   if (!tO.ok) throw new Error('行程起点：' + tO.error);
   const tD = await ensureResolved(state.trip, 'destText', 'dest');
   if (!tD.ok) throw new Error('行程终点：' + tD.error);
+
+  // 单笔地址解析失败不阻塞整批：跳过异常单并收集原因
+  const validOrders = [];
+  const skipped = [];
   for (const o of selectedOrders) {
     const a = await ensureResolved(o, 'originText', 'origin');
-    if (!a.ok) throw new Error(`订单「${o.originText || '?'}→${o.destText || '?'}」起点：${a.error}`);
+    if (!a.ok) {
+      skipped.push({ order: o, reason: `起点未识别：${a.error}` });
+      continue;
+    }
     const b = await ensureResolved(o, 'destText', 'dest');
-    if (!b.ok) throw new Error(`订单「${o.originText || '?'}→${o.destText || '?'}」终点：${b.error}`);
+    if (!b.ok) {
+      skipped.push({ order: o, reason: `终点未识别：${b.error}` });
+      continue;
+    }
+    validOrders.push(o);
+  }
+  if (!validOrders.length) {
+    return {
+      plans: [],
+      excluded: [],
+      warnings: skipped.length ? [`全部 ${skipped.length} 笔订单地址均未识别，无法求解`] : [],
+      lockedBase: null,
+      stats: { candidates: 0, feasible: 0, mode: 'exact', objective: state.settings.objective || 'net' },
+      validOrders: [],
+      skipped,
+    };
   }
 
-  const resolved = selectedOrders.map((o) => ({
+  const resolved = validOrders.map((o) => ({
     passengers: Number(o.passengers) || 1,
     price: Number(o.price) || 0,
     platform: o.platform,
     highwayFee: Number(o.highwayFee) || 0,
     highwayBy: o.highwayBy,
+    departDay: o.departDay || 'today',
     departTime: o.departTime,
     departEnd: o.departEnd || '',
     seatType: o.seatType || '',
+    status: o.status || 'candidate',
+    locked: o.status === 'locked',
   }));
 
   // 点表：0=行程起点，1=行程终点，订单 i：上车点 2+2i、下车点 3+2i
   const pts = [state.trip.origin, state.trip.dest];
-  for (const o of selectedOrders) pts.push(o.origin, o.dest);
+  for (const o of validOrders) pts.push(o.origin, o.dest);
 
   const router = getRouter();
   const matrix = await router.buildMatrix(pts, (done, total) => {
@@ -366,7 +427,7 @@ export async function solveCombos(selectedOrders, onProgress) {
   });
   // 估算模式下同城坍缩为 0km 时，用截图里的接驾/送达偏离距离兜底
   if (router.mode === 'estimate') {
-    selectedOrders.forEach((o, i) => {
+    validOrders.forEach((o, i) => {
       const pIdx = 2 + 2 * i;
       const dIdx = 3 + 2 * i;
       if (matrix[0][pIdx]?.distanceKm === 0 && Number(o.pickupKm) > 0) {
@@ -393,7 +454,7 @@ export async function solveCombos(selectedOrders, onProgress) {
     options: { conservativeReturn: state.ui.conservativeReturn, maxResults: 8 },
   });
   if (onProgress) onProgress({ phase: 'done', done: 1, total: 1 });
-  return res;
+  return { ...res, validOrders, skipped };
 }
 
 // ---------- 流水记录 ----------
@@ -418,10 +479,10 @@ export function addRecordFromOrder(order) {
     price: Number(order.price) || 0,
     fee: ev ? ev.fee : platformFee(order, state.settings),
     highwaySelf: ev ? ev.highwaySelf : 0,
-    elecCost: ev ? ev.elecFull : 0,
+    elecCost: ev ? round2(ev.elecFull + (ev.returnCost || 0)) : 0,
     distanceKm: ev ? ev.totalKm : 0,
     durationMin: ev ? ev.totalTimeMin : 0,
-    emptyKm: 0,
+    emptyKm: ev ? ev.returnKm || 0 : 0,
     status: 'planned',
     note: order.note || '',
   });

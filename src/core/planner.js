@@ -34,6 +34,9 @@ export function readConstraints(settings = {}) {
     minHourly: num(settings.minHourly, 30),
     timeWindowMin: num(settings.timeWindowMin, 30),
     maxOnboardWaitMin: Math.max(0, Math.round(num(settings.maxOnboardWaitMin, 20))), // 0 = 不限
+    stopBufferMin: Math.max(0, Math.round(num(settings.stopBufferMin, 3))), // 0 = 不限
+    maxPaxDetourRatio: Math.max(0, num(settings.maxPaxDetourRatio, 1.5)), // 0 = 不限
+    defaultHighwayFee: Math.max(0, num(settings.defaultHighwayFee, 0)),
   };
 }
 
@@ -98,6 +101,8 @@ export function planCombos({ trip, orders, getLeg, settings, options = {} }) {
   const result = {
     plans: [],
     excluded: [],
+    warnings: [],
+    lockedBase: null,
     stats: { candidates: n, feasible: 0, mode: 'exact', objective: c.objective },
   };
   if (n === 0) return result;
@@ -107,11 +112,14 @@ export function planCombos({ trip, orders, getLeg, settings, options = {} }) {
   const conservativeReturn = !!options.conservativeReturn;
   const maxResults = options.maxResults ?? 8;
   const tripStart = toMinOfDay(trip?.departTime);
+  const tripDay = trip?.departDay || 'today';
   const latestMin = toMinOfDay(c.latestArrival);
   // 最晚到达：相对行程出发时间的最大分钟数（跨天修正：如 23:00 出发、最晚 02:00 到 → 180 分钟）
   let latestOffset = Infinity;
   if (tripStart !== null && latestMin !== null) {
     latestOffset = (((latestMin - tripStart) % 1440) + 1440) % 1440;
+  } else if (latestMin !== null && tripStart === null) {
+    result.warnings.push(`已设置最晚到达 ${c.latestArrival}，但未填「计划出发时间」，该时间约束未生效`);
   }
   const maxOrders = c.maxOrders > 0 ? c.maxOrders : Infinity;
 
@@ -120,11 +128,12 @@ export function planCombos({ trip, orders, getLeg, settings, options = {} }) {
   const baseMin = baseLeg.durationMin;
 
   // 单跑预筛：明显不可行的单直接排除并记原因
-  const candByG = new Map(); // gIdx -> { gIdx, pax, price, fee, hwSelf, departMin }
+  const candByG = new Map(); // gIdx -> { gIdx, pax, price, fee, hwSelf, departMin, ... }
   const viable = [];
   orders.forEach((o, gIdx) => {
     const pax = Number(o.passengers) || 1;
     const price = Number(o.price) || 0;
+    const locked = !!o.locked || o.status === 'locked';
     if (price <= 0) {
       result.excluded.push({ idx: gIdx, reason: '未填价格' });
       return;
@@ -137,12 +146,24 @@ export function planCombos({ trip, orders, getLeg, settings, options = {} }) {
       result.excluded.push({ idx: gIdx, reason: '高速费需车主承担（已设置不接受）' });
       return;
     }
+    // 跨日期防护：今天行程（非深夜 21:00 后出发）默认不混入明天订单
+    const orderDay = o.departDay || 'today';
+    if (orderDay !== tripDay && !(tripDay === 'today' && orderDay === 'tomorrow' && tripStart !== null && tripStart >= 21 * 60)) {
+      result.excluded.push({ idx: gIdx, reason: `非当天订单（${orderDay === 'tomorrow' ? '明天' : '今天'}出发）` });
+      return;
+    }
+    const hwSelf = highwaySelfCost(o, settings);
+    const tollRisk = (o.highwayBy === 'driver' || o.highwayBy === 'split') && hwSelf === 0;
+    const directMin = getLeg(2 + 2 * gIdx, 3 + 2 * gIdx)?.durationMin || 0;
     const cd = {
       gIdx,
       pax,
       price,
       fee: platformFee(o, settings),
-      hwSelf: highwaySelfCost(o),
+      hwSelf,
+      tollRisk,
+      directMin,
+      locked,
       departMin: toMinOfDay(o.departTime),
       departEndMin: toMinOfDay(o.departEnd),
       exclusive: o.seatType === 'exclusive', // 独享单：不能和其他单拼
@@ -152,7 +173,7 @@ export function planCombos({ trip, orders, getLeg, settings, options = {} }) {
   });
 
   /**
-   * 评估一个完整接送序列。不可行（晚到超宽容 / 超最晚到达 / 绕路超上限 / 超总里程）返回 null。
+   * 评估一个完整接送序列。不可行（晚到超宽容 / 超最晚到达 / 绕路超上限 / 超总里程 / 乘客超绕路）返回 null。
    * @param {Array} seq [{type:'pickup'|'dropoff', gIdx}]
    * @param {object} [failInfo] 传入时写入不可行原因（用于排除说明）
    */
@@ -163,11 +184,16 @@ export function planCombos({ trip, orders, getLeg, settings, options = {} }) {
     let waitMin = 0;
     let elapsed = 0;
     let onboard = 0;
+    let maxOnboard = 0;
     let paxSum = 0;
     let priceSum = 0;
     let feeSum = 0;
     let hwSum = 0;
+    let hasTollRisk = false;
     const counts = new Map(); // gIdx -> 出现次数（上车时累加收入，下车时不计）
+    const pickupAt = new Map(); // gIdx -> 上车时刻 elapsed
+    const paxDelays = {}; // gIdx -> 相对直达多花的分钟数
+    let maxPaxDelayMin = 0;
     const stops = [];
 
     for (const ev of seq) {
@@ -189,6 +215,7 @@ export function planCombos({ trip, orders, getLeg, settings, options = {} }) {
       if (ev.type === 'pickup') {
         const hadOnboard = onboard > 0;
         onboard += cd.pax;
+        if (onboard > maxOnboard) maxOnboard = onboard;
         if (onboard > c.seats) return null;
         // 时间窗 [departTime, departEnd]（没填 departEnd 就是单时间点）：早到要等，晚于结束超宽容不可行
         const wt = windowTiming(tripStart, elapsed, cd.departMin, cd.departEndMin, c.timeWindowMin);
@@ -207,15 +234,29 @@ export function planCombos({ trip, orders, getLeg, settings, options = {} }) {
           if (failInfo) failInfo.reason = `预计晚到 ${wt.lateMin} 分钟（宽容 ${c.timeWindowMin} 分钟）`;
           return null;
         }
+        pickupAt.set(ev.gIdx, elapsed);
+        if (c.stopBufferMin > 0) elapsed += c.stopBufferMin;
         if (!counts.has(ev.gIdx)) {
           counts.set(ev.gIdx, 1);
           priceSum += cd.price;
           feeSum += cd.fee;
           hwSum += cd.hwSelf;
+          if (cd.tollRisk) hasTollRisk = true;
           paxSum += cd.pax;
         }
       } else {
+        const boarded = pickupAt.get(ev.gIdx) ?? elapsed;
+        const actualRideMin = Math.max(0, elapsed - boarded);
+        const delayMin = Math.max(0, Math.round(actualRideMin - cd.directMin));
+        paxDelays[ev.gIdx] = delayMin;
+        if (delayMin > maxPaxDelayMin) maxPaxDelayMin = delayMin;
+        // 乘客绕路/延迟体验约束（直达 ≥ 10 分钟才校验比例，避免短途被上下车缓冲误杀）
+        if (c.maxPaxDetourRatio > 0 && cd.directMin >= 10 && actualRideMin > cd.directMin * c.maxPaxDetourRatio) {
+          if (failInfo) failInfo.reason = `乘客乘车 ${Math.round(actualRideMin)} 分钟，超过直达的 ${c.maxPaxDetourRatio} 倍`;
+          return null;
+        }
         onboard -= cd.pax;
+        if (c.stopBufferMin > 0) elapsed += c.stopBufferMin;
       }
       stops.push(stop);
       cur = target;
@@ -246,27 +287,35 @@ export function planCombos({ trip, orders, getLeg, settings, options = {} }) {
     const orderIdxs = [...counts.keys()].sort((a, b) => a - b);
     const elecFull = round2(totalKm * costPerKm);
     const elecInc = round2(detourKm * costPerKm);
+    const returnKm = conservativeReturn ? round2(baseKm) : 0;
+    const returnMin = conservativeReturn ? Math.round(baseMin) : 0;
     const returnCost = conservativeReturn ? round2(baseKm * costPerKm) : 0;
+    const effectiveKm = round2(totalKm + returnKm);
+    const effectiveTimeMin = Math.round(elapsed + returnMin);
     const netFull = round2(priceSum - feeSum - hwSum - elecFull - returnCost);
     const netIncremental = round2(priceSum - feeSum - hwSum - elecInc - returnCost);
-    const hours = Math.max(elapsed, 1) / 60;
-    const hourly = round2(netFull / hours);
-    const perKm = totalKm > 0 ? round2(netFull / totalKm) : 0;
+    const hours = Math.max(effectiveTimeMin, 1) / 60;
+    const hourly = totalKm <= 0 ? 0 : round2(netFull / hours);
+    const perKm = effectiveKm > 0 ? round2(netFull / effectiveKm) : 0;
 
     const plan = {
       orderIdxs,
       ordersCount: orderIdxs.length,
       pax: paxSum,
+      seatsLeft: Math.max(0, c.seats - maxOnboard),
       stops,
-      totalKm: round2(totalKm),
+      totalKm: effectiveKm,
+      returnKm,
+      returnMin,
       detourKm,
       detourMin,
       driveMin: Math.round(driveMin),
       waitMin,
-      totalTimeMin: Math.round(elapsed),
+      totalTimeMin: effectiveTimeMin,
       priceSum: round2(priceSum),
       feeSum: round2(feeSum),
       hwSelf: round2(hwSum),
+      tollRisk: hasTollRisk,
       elecFull,
       elecInc,
       returnCost,
@@ -274,9 +323,11 @@ export function planCombos({ trip, orders, getLeg, settings, options = {} }) {
       netIncremental,
       hourly,
       perKm,
+      paxDelays,
+      maxPaxDelayMin,
       lateList: [],
       lateTotal: 0,
-      verdict: netFull <= 0 ? 'bad' : hourly < c.minHourly ? 'fair' : 'good',
+      verdict: netFull <= 0 ? 'bad' : totalKm <= 0 || hourly < c.minHourly ? 'fair' : 'good',
     };
     plan.score = scoreOf(plan, c.objective);
     return plan;
@@ -304,107 +355,184 @@ export function planCombos({ trip, orders, getLeg, settings, options = {} }) {
   if (!alive.length) return result;
 
   // 「独享」单独占整趟：不能和其他单拼，只作为单跑方案参与；组合只在「愿拼/未指定」单里找
+  const lockedAll = orders.map((o, i) => (o.locked || o.status === 'locked' ? i : -1)).filter((i) => i >= 0);
+  const lockedSet = new Set(lockedAll);
+  // 如果有已锁定订单被预筛淘汰，直接提示并返回空方案
+  const deadLocked = lockedAll.filter((g) => !alive.some((cd) => cd.gIdx === g));
+  if (deadLocked.length) {
+    result.warnings.push(`已锁定的订单（${deadLocked.map((g) => `${g + 1}号单`).join('、')}）不满足当前约束，请先放宽约束或取消锁定`);
+    return result;
+  }
+
   const sharedAlive = alive.filter((cd) => !cd.exclusive);
+  const lockedExclusive = alive.filter((cd) => cd.locked && cd.exclusive);
 
   const plansMap = new Map(); // "1,3" -> plan（同一订单集合取最优序列）
   const better = (a, b) => a.score > b.score || (a.score === b.score && (a.netFull > b.netFull || (a.netFull === b.netFull && a.hourly > b.hourly)));
   function addPlan(plan) {
     if (!plan) return;
     if (plan.orderIdxs.length > maxOrders) return;
+    for (const lg of lockedAll) {
+      if (!plan.orderIdxs.includes(lg)) return;
+    }
     const key = plan.orderIdxs.join(',');
     const old = plansMap.get(key);
     if (!old || better(plan, old)) plansMap.set(key, plan);
   }
 
-  // 独享单：只能单独成单
-  for (const cd of alive) {
-    if (cd.exclusive) addPlan(cd.single);
-  }
-
-  if (sharedAlive.length <= MAX_EXACT) {
-    // ---------- 精确枚举（只在可拼单里找组合）----------
-    result.stats.mode = 'exact';
-    const m = sharedAlive.length;
-    const paxOf = (g) => candByG.get(g).pax;
-    for (let mask = 1; mask < 1 << m; mask++) {
-      const gs = [];
-      let paxSum = 0;
-      for (let i = 0; i < m; i++) {
-        if (mask & (1 << i)) {
-          gs.push(sharedAlive[i].gIdx);
-          paxSum += sharedAlive[i].pax;
+  // 计算仅含已锁定订单的基准方案（用于"多接这一单值不值"增量分析）
+  let lockedBaseSeq = [];
+  let lockedBasePlan = null;
+  if (lockedAll.length) {
+    if (lockedExclusive.length) {
+      if (lockedAll.length === 1) {
+        lockedBasePlan = lockedExclusive[0].single;
+        addPlan(lockedBasePlan);
+      } else {
+        result.warnings.push('已锁定订单中包含「独享」单，无法与其他锁定单拼单');
+        return result;
+      }
+    } else {
+      const paxOf = (g) => candByG.get(g).pax;
+      const seqs = enumerateSequences(lockedAll, paxOf, c.seats);
+      for (const seq of seqs) {
+        const pl = evalSeq(seq);
+        if (pl && (!lockedBasePlan || better(pl, lockedBasePlan))) {
+          lockedBasePlan = pl;
+          lockedBaseSeq = seq;
         }
       }
-      if (gs.length > maxOrders || paxSum > c.seats) continue;
-      const seqs = enumerateSequences(gs, paxOf, c.seats);
-      for (const seq of seqs) {
-        addPlan(evalSeq(seq));
+      if (!lockedBasePlan) {
+        result.warnings.push('已锁定的多笔订单无法同时满足当前绕路/座位/时间约束');
+        return result;
       }
+      result.lockedBase = lockedBasePlan;
+      addPlan(lockedBasePlan);
     }
-  } else {
-    // ---------- beam search（> 8 单可拼单）----------
-    result.stats.mode = 'beam';
-    const sorted = [...sharedAlive].sort((a, b) => b.single.score - a.single.score || a.gIdx - b.gIdx);
-    const stateScore = (s) => (s.plan ? s.plan.score : 0);
-    let beam = [{ seq: [], plan: null }]; // 空状态：还没接任何单
-    const seenPlans = new Map(); // 所有出现过的可行方案（按订单集合去重取最优）
+  }
 
-    for (const cd of sorted) {
-      const next = new Map(); // key(orderIdxs) -> state
-      const putState = (st) => {
-        const key = st.plan ? st.plan.orderIdxs.join(',') : '';
-        const old = next.get(key);
-        if (!old || stateScore(st) > stateScore(old)) next.set(key, st);
-      };
-      for (const st of beam) putState(st); // 分支一：跳过这一单
-      for (const st of beam) {
-        const count = st.plan ? st.plan.orderIdxs.length : 0;
-        if (count >= maxOrders) continue;
-        const seq = st.seq;
-        const L = seq.length;
-        // 分支二：把这一单插进当前接送序列的任意合法位置（上车位 p，下车位 q > p）
-        for (let p = 0; p <= L; p++) {
-          for (let q = p + 1; q <= L + 1; q++) {
-            const ns = [
-              ...seq.slice(0, p),
-              { type: 'pickup', gIdx: cd.gIdx },
-              ...seq.slice(p, q - 1),
-              { type: 'dropoff', gIdx: cd.gIdx },
-              ...seq.slice(q - 1),
-            ];
-            // 容量检查
-            let onboard = 0;
-            let ok = true;
-            for (const ev of ns) {
-              onboard += ev.type === 'pickup' ? candByG.get(ev.gIdx).pax : -candByG.get(ev.gIdx).pax;
-              if (onboard > c.seats) {
-                ok = false;
-                break;
-              }
-            }
-            if (!ok) continue;
-            const plan = evalSeq(ns);
-            if (!plan) continue;
-            if (plan.orderIdxs.length > maxOrders) continue;
-            putState({ seq: ns, plan });
-            const key = plan.orderIdxs.join(',');
-            const old = seenPlans.get(key);
-            if (!old || better(plan, old)) seenPlans.set(key, plan);
+  // 没有锁定单时，独享单可以各自作为单跑方案参与排名
+  if (!lockedAll.length) {
+    for (const cd of alive) {
+      if (cd.exclusive) addPlan(cd.single);
+    }
+  }
+
+  if (!lockedExclusive.length) {
+    if (sharedAlive.length <= MAX_EXACT) {
+      // ---------- 精确枚举（只在可拼单里找组合）----------
+      result.stats.mode = 'exact';
+      const m = sharedAlive.length;
+      const paxOf = (g) => candByG.get(g).pax;
+      for (let mask = 1; mask < 1 << m; mask++) {
+        const gs = [];
+        let paxSum = 0;
+        for (let i = 0; i < m; i++) {
+          if (mask & (1 << i)) {
+            gs.push(sharedAlive[i].gIdx);
+            paxSum += sharedAlive[i].pax;
           }
         }
+        if (gs.length > maxOrders || paxSum > c.seats) continue;
+        if (lockedAll.length && lockedAll.some((lg) => !gs.includes(lg))) continue;
+        const seqs = enumerateSequences(gs, paxOf, c.seats);
+        for (const seq of seqs) {
+          addPlan(evalSeq(seq));
+        }
       }
-      beam = [...next.values()].sort((a, b) => stateScore(b) - stateScore(a)).slice(0, BEAM_WIDTH);
-      // 空状态（还没接单）始终保留，保证后面的单还有机会作为起点
-      if (!beam.some((s) => !s.plan)) {
-        if (beam.length < BEAM_WIDTH) beam.push({ seq: [], plan: null });
-        else beam[beam.length - 1] = { seq: [], plan: null };
+    } else {
+      // ---------- beam search（> 8 单可拼单）----------
+      result.stats.mode = 'beam';
+      const freeShared = sharedAlive.filter((cd) => !lockedSet.has(cd.gIdx));
+      const sorted = [...freeShared].sort((a, b) => b.single.score - a.single.score || a.gIdx - b.gIdx);
+      const stateScore = (s) => (s.plan ? s.plan.score : 0);
+      const initState = lockedBasePlan ? { seq: lockedBaseSeq, plan: lockedBasePlan } : { seq: [], plan: null };
+      let beam = [initState];
+      const seenPlans = new Map(); // 所有出现过的可行方案（按订单集合去重取最优）
+      if (lockedBasePlan) seenPlans.set(lockedBasePlan.orderIdxs.join(','), lockedBasePlan);
+
+      for (const cd of sorted) {
+        const next = new Map(); // key(orderIdxs) -> state
+        const putState = (st) => {
+          const key = st.plan ? st.plan.orderIdxs.join(',') : '';
+          const old = next.get(key);
+          if (!old || stateScore(st) > stateScore(old)) next.set(key, st);
+        };
+        for (const st of beam) putState(st); // 分支一：跳过这一单
+        for (const st of beam) {
+          const count = st.plan ? st.plan.orderIdxs.length : 0;
+          if (count >= maxOrders) continue;
+          const seq = st.seq;
+          const L = seq.length;
+          // 分支二：把这一单插进当前接送序列的任意合法位置（上车位 p，下车位 q > p）
+          for (let p = 0; p <= L; p++) {
+            for (let q = p + 1; q <= L + 1; q++) {
+              const ns = [
+                ...seq.slice(0, p),
+                { type: 'pickup', gIdx: cd.gIdx },
+                ...seq.slice(p, q - 1),
+                { type: 'dropoff', gIdx: cd.gIdx },
+                ...seq.slice(q - 1),
+              ];
+              // 容量检查
+              let onboard = 0;
+              let ok = true;
+              for (const ev of ns) {
+                onboard += ev.type === 'pickup' ? candByG.get(ev.gIdx).pax : -candByG.get(ev.gIdx).pax;
+                if (onboard > c.seats) {
+                  ok = false;
+                  break;
+                }
+              }
+              if (!ok) continue;
+              const plan = evalSeq(ns);
+              if (!plan) continue;
+              if (plan.orderIdxs.length > maxOrders) continue;
+              putState({ seq: ns, plan });
+              const key = plan.orderIdxs.join(',');
+              const old = seenPlans.get(key);
+              if (!old || better(plan, old)) seenPlans.set(key, plan);
+            }
+          }
+        }
+        beam = [...next.values()].sort((a, b) => stateScore(b) - stateScore(a)).slice(0, BEAM_WIDTH);
+        // 保留基准状态（空或仅锁定单），保证后面的单还有机会从头搭上
+        const baseKey = initState.plan ? initState.plan.orderIdxs.join(',') : '';
+        if (!beam.some((s) => (s.plan ? s.plan.orderIdxs.join(',') : '') === baseKey)) {
+          if (beam.length < BEAM_WIDTH) beam.push(initState);
+          else beam[beam.length - 1] = initState;
+        }
       }
+      for (const plan of seenPlans.values()) addPlan(plan);
     }
-    for (const plan of seenPlans.values()) addPlan(plan);
   }
 
-  // 最终过滤（最少总利润）并按目标函数排序
+  // 最终过滤（最少总利润）并按目标函数排序；有锁定基准时附加「多接这一单值不值」增量分析
   const plans = [...plansMap.values()].filter((p) => p.netFull >= c.minProfit);
+  if (lockedBasePlan) {
+    for (const p of plans) {
+      const addedIdxs = p.orderIdxs.filter((g) => !lockedSet.has(g));
+      if (!addedIdxs.length) continue;
+      const netDiff = round2(p.netFull - lockedBasePlan.netFull);
+      const kmDiff = round2(p.totalKm - lockedBasePlan.totalKm);
+      const minDiff = Math.round(p.totalTimeMin - lockedBasePlan.totalTimeMin);
+      const incHourly = minDiff > 0 ? round2((netDiff / minDiff) * 60) : 0;
+      let lockedMaxDelayMin = 0;
+      for (const lg of lockedAll) {
+        const d = (p.paxDelays?.[lg] || 0) - (lockedBasePlan.paxDelays?.[lg] || 0);
+        if (d > lockedMaxDelayMin) lockedMaxDelayMin = d;
+      }
+      p.delta = {
+        addedIdxs,
+        netDiff,
+        kmDiff,
+        minDiff,
+        incHourly,
+        lockedMaxDelayMin,
+        seatsLeft: p.seatsLeft,
+      };
+    }
+  }
   plans.sort((a, b) => b.score - a.score || b.netFull - a.netFull || b.hourly - a.hourly);
   result.plans = plans.slice(0, maxResults);
   return result;

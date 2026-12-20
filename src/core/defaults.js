@@ -39,6 +39,9 @@ export const DEFAULT_SETTINGS = {
   routeFactor: 1.3,
   timeWindowMin: 30,
   maxOnboardWaitMin: 20, // 车上已有乘客时，接下一单最多干等分钟数；0 = 不限
+  stopBufferMin: 3, // 每次接/送乘客上下车预留缓冲分钟数；0 = 不限
+  maxPaxDetourRatio: 1.5, // 乘客在车实际用时 / 直达用时上限（如 1.5 表示最多多花 50%）；0 = 不限
+  defaultHighwayFee: 0, // 车主承担高速费但未填金额时的默认估算（元）；0 = 不估算只标风险
   defaultPlatform: 'didi', // 常用默认平台（识图看不出 logo 时自动使用）
   // ---- 组合约束（凑单页「本趟约束」面板，存这里以便下次打开还在）----
   maxOrders: 3, // 本趟最多接几单；0 = 不限（仍受座位数限制）

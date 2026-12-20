@@ -44,6 +44,7 @@ export function parseOrderText(raw) {
     platform: null,
     origin: '',
     dest: '',
+    departDay: 'today',
     departTime: '',
     departEnd: '',
     passengers: null,
@@ -53,6 +54,9 @@ export function parseOrderText(raw) {
     highwayBy: null,
   };
   if (!text) return out;
+
+  // 日期：明天/明日/次日/明早 → tomorrow，否则 today
+  if (/明天|明日|次日|明早/.test(text)) out.departDay = 'tomorrow';
 
   // 平台
   if (/滴滴/.test(text)) out.platform = 'didi';

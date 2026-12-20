@@ -16,9 +16,13 @@ export function platformFee(order, settings) {
   return round2((price * rate) / 100);
 }
 
-/** 车主自己承担的高速费（元）：passenger=乘客承担 → 0；driver=车主全出；split=平摊 */
-export function highwaySelfCost(order) {
-  const fee = Number(order.highwayFee) || 0;
+/** 车主自己承担的高速费（元）：passenger=乘客承担 → 0；driver=车主全出；split=平摊；金额未填时可按 settings.defaultHighwayFee 估算 */
+export function highwaySelfCost(order, settings) {
+  let fee = Number(order.highwayFee) || 0;
+  if (fee <= 0 && (order.highwayBy === 'driver' || order.highwayBy === 'split')) {
+    const est = num(settings?.defaultHighwayFee, 0);
+    if (est > 0) fee = est;
+  }
   if (fee <= 0) return 0;
   if (order.highwayBy === 'driver') return round2(fee);
   if (order.highwayBy === 'split') return round2(fee / 2);
@@ -103,24 +107,35 @@ export function evaluateOrder({ order, trip, legs, settings, conservativeReturn 
   const totalTimeMin = travelMin + waitMin;
 
   const fee = platformFee(order, settings);
-  const highwaySelf = highwaySelfCost(order);
+  const rawHwFee = Number(order.highwayFee) || 0;
+  const needDriverToll = order.highwayBy === 'driver' || order.highwayBy === 'split';
+  const highwaySelf = highwaySelfCost(order, settings);
+  const tollEstimated = needDriverToll && rawHwFee <= 0 && highwaySelf > 0;
+  const tollRisk = needDriverToll && highwaySelf === 0;
   const costPerKm = num(settings.costPerKm, 0);
   const elecFull = round2(totalKm * costPerKm);
   const elecIncremental = round2(detourKm * costPerKm);
-  // 返程空驶：按"从终点空驶回起点"的距离 ≈ 基准行程里程估算
+  // 返程空驶：按"从终点空驶回起点"的距离和时长 ≈ 基准行程估算，里程、用时、电费同步计入
+  const returnKm = conservativeReturn ? round2(baseKm) : 0;
+  const returnMin = conservativeReturn ? Math.round(baseMin) : 0;
   const returnCost = conservativeReturn ? round2(baseKm * costPerKm) : 0;
+  const effectiveKm = round2(totalKm + returnKm);
+  const effectiveTimeMin = Math.round(totalTimeMin + returnMin);
+  const distanceUnreliable = totalKm <= 0;
 
   // 口径 A（增量）：我本来就要走 A→B，只算多绕出来的电费
   const netIncremental = round2(price - fee - highwaySelf - elecIncremental - returnCost);
-  // 口径 B（全程）：把这趟全部里程的电费都算进去（自由接单"跑一趟"的视角）
+  // 口径 B（全程）：把这趟全部里程（含空返时含返程）的电费都算进去
   const netFull = round2(price - fee - highwaySelf - elecFull - returnCost);
 
-  const hours = Math.max(totalTimeMin, 1) / 60;
-  const hourly = round2(netFull / hours);
-  const hourlyIncremental = round2(netIncremental / hours);
-  const perKm = totalKm > 0 ? round2(netFull / totalKm) : 0;
+  const hours = Math.max(effectiveTimeMin, 1) / 60;
+  const hourly = distanceUnreliable ? 0 : round2(netFull / hours);
+  const hourlyIncremental = distanceUnreliable ? 0 : round2(netIncremental / hours);
+  const perKm = effectiveKm > 0 ? round2(netFull / effectiveKm) : 0;
 
   // ---- 结论标签 ----
+  const seats = Math.max(1, Math.round(num(settings.seats, 3)) || 3);
+  const pax = Number(order.passengers) || 1;
   const maxDetourKm = num(settings.maxDetourKm, 15);
   const minHourly = num(settings.minHourly, 30);
   const reasons = [];
@@ -128,12 +143,18 @@ export function evaluateOrder({ order, trip, legs, settings, conservativeReturn 
   if (price <= 0) {
     verdict = 'bad';
     reasons.push('未填价格');
+  } else if (pax > seats) {
+    verdict = 'bad';
+    reasons.push(`乘客 ${pax} 人超过可拼座位数 ${seats}`);
   } else if (netFull <= 0) {
     verdict = 'bad';
     reasons.push('跑一趟净收益≤0');
   } else if (detourKm > maxDetourKm) {
     verdict = 'bad';
     reasons.push(`绕路 ${detourKm.toFixed(1)}km，超过上限 ${maxDetourKm}km`);
+  } else if (distanceUnreliable) {
+    verdict = 'fair';
+    reasons.push('⚠️ 同城估算距离为 0km，无法可靠算绕路与时薪（建议配高德 Key 或手动核对）');
   } else if (lateMin > 0) {
     verdict = 'fair';
     reasons.push(`预计晚到 ${lateMin} 分钟（时间窗宽容 ${tol} 分钟），乘客可能等不了`);
@@ -143,23 +164,30 @@ export function evaluateOrder({ order, trip, legs, settings, conservativeReturn 
   }
 
   // 车主承担/平摊高速费但未填具体金额 → 额外醒目提醒（避免把实际赔钱单误判为高净利）
-  if ((order.highwayBy === 'driver' || order.highwayBy === 'split') && highwaySelf === 0) {
+  if (tollRisk) {
     reasons.push(`⚠️ 需车主${order.highwayBy === 'split' ? '平摊' : '承担'}高速费（未填金额，实际利润更低）`);
+  } else if (tollEstimated) {
+    reasons.push(`高速费按默认估算 ¥${highwaySelf} 计入`);
   }
 
   return {
     price,
     fee,
     highwaySelf,
+    tollRisk,
+    tollEstimated,
+    distanceUnreliable,
     baseKm: round2(baseKm),
     baseMin: Math.round(baseMin),
-    totalKm: round2(totalKm),
+    totalKm: effectiveKm,
     travelMin: Math.round(travelMin),
     detourKm,
     detourMin,
     waitMin,
     lateMin,
-    totalTimeMin: Math.round(totalTimeMin),
+    returnKm,
+    returnMin,
+    totalTimeMin: effectiveTimeMin,
     elecFull,
     elecIncremental,
     returnCost,
