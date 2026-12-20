@@ -2,6 +2,7 @@
 import { reactive, watch, toRaw } from 'vue';
 import { mergeSettings } from './core/defaults.js';
 import { createRouter } from './core/routing.js';
+import { estimateDurationMin } from './core/geo.js';
 import { evaluateOrder, platformFee, round2 } from './core/pricing.js';
 import { planCombos } from './core/planner.js';
 import { extractImportText } from './core/importUrl.js';
@@ -41,6 +42,13 @@ export function blankOrder() {
     price: 0,
     highwayFee: 0,
     highwayBy: 'passenger', // passenger 乘客出 / split 平摊 / driver 车主出 / negotiable 可协商（按乘客承担、不计成本）
+    paid: false, // 截图识别：是否已支付 / 立即同行
+    bonus: 0, // 截图识别：含平台奖金额（元）
+    pickupKm: null, // 截图识别：起点旁标注距离（km），估算模式下作绕路兜底
+    dropoffKm: null, // 截图识别：终点旁标注距离（km），估算模式下作绕路兜底
+    orderKm: null, // 截图识别：平台标注订单里程（km）
+    matchPct: null, // 截图识别：顺路度（%）
+    priceUncertain: false, // 截图识别：价格被悬浮按钮遮挡
     note: '',
     rawText: '',
     evaluation: null,
@@ -90,6 +98,7 @@ export const state = reactive({
     ? saved.orders.map((o) => reactive({ ...blankOrder(), ...o, evaluating: false }))
     : [],
   records: Array.isArray(saved?.records) ? saved.records.map((r) => reactive({ ...blankRecord(), ...r })) : [],
+  savedRoutes: Array.isArray(saved?.savedRoutes) ? saved.savedRoutes : [],
   ui: {
     conservativeReturn: false,
     activeTab: 'evaluate',
@@ -201,12 +210,27 @@ export async function evaluateOrderItem(order) {
     const oD = await ensureResolved(order, 'destText', 'dest');
     if (!oD.ok) throw new Error('订单终点：' + oD.error);
     const router = getRouter();
-    const [base, pickup, ride, dropoff] = await Promise.all([
+    let [base, pickup, ride, dropoff] = await Promise.all([
       router.route(state.trip.origin, state.trip.dest),
       router.route(state.trip.origin, order.origin),
       router.route(order.origin, order.dest),
       router.route(order.dest, state.trip.dest),
     ]);
+    // 估算模式下同城坍缩为 0km 时，用截图里平台给出的接驾/偏离/订单距离做兜底，避免绕路全显示 0km
+    if (router.mode === 'estimate') {
+      if (pickup.distanceKm === 0 && Number(order.pickupKm) > 0) {
+        const d = Number(order.pickupKm);
+        pickup = { distanceKm: d, durationMin: Math.round(estimateDurationMin(d)), source: 'screenshot' };
+      }
+      if (dropoff.distanceKm === 0 && Number(order.dropoffKm) > 0) {
+        const d = Number(order.dropoffKm);
+        dropoff = { distanceKm: d, durationMin: Math.round(estimateDurationMin(d)), source: 'screenshot' };
+      }
+      if (ride.distanceKm === 0 && Number(order.orderKm) > 0) {
+        const d = Number(order.orderKm);
+        ride = { distanceKm: d, durationMin: Math.round(estimateDurationMin(d)), source: 'screenshot' };
+      }
+    }
     order.evaluation = evaluateOrder({
       order,
       trip: state.trip,
@@ -249,6 +273,52 @@ export function updateOrder(id, fields) {
 export function removeOrder(id) {
   const i = state.orders.findIndex((o) => o.id === id);
   if (i >= 0) state.orders.splice(i, 1);
+}
+
+export function addOrders(list) {
+  const created = [];
+  // 逆序插入，保持与截图中从上到下的顺序一致
+  for (let i = list.length - 1; i >= 0; i--) {
+    created.unshift(addOrder(list[i]));
+  }
+  return created;
+}
+
+export function clearOrders() {
+  state.orders.splice(0, state.orders.length);
+}
+
+// ---------- 常用路线 ----------
+export function saveCurrentRoute(name) {
+  const o = String(state.trip.originText || '').trim();
+  const d = String(state.trip.destText || '').trim();
+  if (!o || !d) return null;
+  const label = String(name || '').trim() || `${o.slice(0, 8)} → ${d.slice(0, 8)}`;
+  const existing = state.savedRoutes.find((r) => r.originText === o && r.destText === d);
+  if (existing) {
+    existing.name = label;
+    existing.departTime = state.trip.departTime || '';
+    return existing;
+  }
+  const route = { id: uid('rt'), name: label, originText: o, destText: d, departTime: state.trip.departTime || '' };
+  state.savedRoutes.unshift(route);
+  if (state.savedRoutes.length > 10) state.savedRoutes.splice(10);
+  return route;
+}
+
+export function applySavedRoute(route) {
+  if (!route) return;
+  state.trip.originText = route.originText;
+  state.trip.destText = route.destText;
+  state.trip.origin = null;
+  state.trip.dest = null;
+  if (route.departTime) state.trip.departTime = route.departTime;
+  evaluateAll();
+}
+
+export function removeSavedRoute(id) {
+  const i = state.savedRoutes.findIndex((r) => r.id === id);
+  if (i >= 0) state.savedRoutes.splice(i, 1);
 }
 
 export function evaluateAll() {
@@ -294,6 +364,21 @@ export async function solveCombos(selectedOrders, onProgress) {
   const matrix = await router.buildMatrix(pts, (done, total) => {
     if (onProgress) onProgress({ phase: 'matrix', done, total });
   });
+  // 估算模式下同城坍缩为 0km 时，用截图里的接驾/送达偏离距离兜底
+  if (router.mode === 'estimate') {
+    selectedOrders.forEach((o, i) => {
+      const pIdx = 2 + 2 * i;
+      const dIdx = 3 + 2 * i;
+      if (matrix[0][pIdx]?.distanceKm === 0 && Number(o.pickupKm) > 0) {
+        const d = Number(o.pickupKm);
+        matrix[0][pIdx] = { distanceKm: d, durationMin: Math.round(estimateDurationMin(d)), source: 'screenshot' };
+      }
+      if (matrix[dIdx][1]?.distanceKm === 0 && Number(o.dropoffKm) > 0) {
+        const d = Number(o.dropoffKm);
+        matrix[dIdx][1] = { distanceKm: d, durationMin: Math.round(estimateDurationMin(d)), source: 'screenshot' };
+      }
+    });
+  }
   const getLeg = (a, b) => {
     const leg = matrix[a] && matrix[a][b];
     if (!leg) throw new Error(`路线数据缺失：${a}→${b}`);
@@ -366,6 +451,7 @@ export function exportData() {
       exportedAt: new Date().toISOString(),
       settings: toRaw(state.settings),
       trip: toRaw(state.trip),
+      savedRoutes: toRaw(state.savedRoutes),
       orders: toRaw(state.orders),
       records: toRaw(state.records),
     },
@@ -385,6 +471,9 @@ export function importData(jsonText) {
   state.settings = mergeSettings(data.settings);
   if (data.trip && typeof data.trip === 'object') {
     state.trip = { ...state.trip, ...data.trip };
+  }
+  if (Array.isArray(data.savedRoutes)) {
+    state.savedRoutes.splice(0, state.savedRoutes.length, ...data.savedRoutes);
   }
   state.orders.splice(0, state.orders.length, ...(data.orders || []).map((o) => reactive({ ...blankOrder(), ...o, evaluating: false })));
   state.records.splice(0, state.records.length, ...(data.records || []).map((r) => reactive({ ...blankRecord(), ...r })));

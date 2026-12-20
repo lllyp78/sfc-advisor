@@ -1,12 +1,24 @@
 <script setup>
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue';
-import { state, addOrder, updateOrder, removeOrder, evaluateAll, addRecordFromOrder, consumePendingImport } from '../store.js';
+import {
+  state,
+  addOrder,
+  addOrders,
+  updateOrder,
+  removeOrder,
+  clearOrders,
+  evaluateAll,
+  addRecordFromOrder,
+  consumePendingImport,
+} from '../store.js';
 import TripCard from '../components/TripCard.vue';
 import OrderCard from '../components/OrderCard.vue';
 import OrderForm from '../components/OrderForm.vue';
 import { parseOrderText } from '../core/parser.js';
-import { recognizeOrderImage } from '../core/vision.js';
+import { recognizeOrderImages } from '../core/vision.js';
 import { cleanImportUrl } from '../core/importUrl.js';
+import { PLATFORM_MAP } from '../core/defaults.js';
+import { yuan } from '../format.js';
 
 const pasteOpen = ref(false);
 const pasteText = ref('');
@@ -16,8 +28,16 @@ const formInitial = ref(null);
 const editingId = ref(null);
 const fileInput = ref(null);
 const busyImage = ref(false);
+const imgProgress = ref({ done: 0, total: 0, ordersFound: 0 });
 const toast = ref('');
 let toastTimer = null;
+
+// 批量识图确认清单
+const batchOpen = ref(false);
+const batchItems = ref([]); // [{ checked, data }]
+const batchTrip = ref(null); // { origin, dest } | null
+const batchSyncTrip = ref(false);
+const batchEditIdx = ref(-1);
 
 const sortedOrders = computed(() => {
   const score = (o) => (o.evaluation ? o.evaluation.hourly : -1e9);
@@ -27,6 +47,8 @@ const sortedOrders = computed(() => {
 const tripReady = computed(
   () => String(state.trip.originText || '').trim() && String(state.trip.destText || '').trim(),
 );
+
+const batchCheckedCount = computed(() => batchItems.value.filter((x) => x.checked).length);
 
 let evalTimer = null;
 function scheduleEvaluateAll() {
@@ -43,6 +65,35 @@ onMounted(() => {
   }
 });
 onBeforeUnmount(() => clearTimeout(evalTimer));
+
+function defaultPlat(p) {
+  if (p && p !== 'other') return p;
+  return state.settings.defaultPlatform || 'didi';
+}
+
+function toOrderFields(parsed, rawText) {
+  return {
+    platform: defaultPlat(parsed.platform),
+    originText: parsed.origin || '',
+    destText: parsed.dest || '',
+    departTime: parsed.departTime || '',
+    departEnd: parsed.departEnd || '',
+    passengers: parsed.passengers || 1,
+    seatType: parsed.seatType || '',
+    price: parsed.price ?? '',
+    highwayFee: parsed.highwayFee ?? '',
+    highwayBy: parsed.highwayBy || 'passenger',
+    paid: !!parsed.paid,
+    bonus: Number(parsed.bonus) || 0,
+    pickupKm: parsed.pickupKm ?? null,
+    dropoffKm: parsed.dropoffKm ?? null,
+    orderKm: parsed.orderKm ?? null,
+    matchPct: parsed.matchPct ?? null,
+    priceUncertain: !!parsed.priceUncertain,
+    note: parsed.note || '',
+    rawText: rawText || '',
+  };
+}
 
 function openPaste() {
   pasteError.value = '';
@@ -72,31 +123,20 @@ async function readClipboard() {
 function flash(msg) {
   toast.value = msg;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => (toast.value = ''), 2400);
+  toastTimer = setTimeout(() => (toast.value = ''), 2800);
 }
 
 function openManual() {
   editingId.value = null;
-  formInitial.value = null;
+  batchEditIdx.value = -1;
+  formInitial.value = { platform: state.settings.defaultPlatform || 'didi' };
   formOpen.value = true;
 }
 
 function openFromParsed(parsed, rawText) {
   editingId.value = null;
-  formInitial.value = {
-    platform: parsed.platform || 'didi',
-    originText: parsed.origin || '',
-    destText: parsed.dest || '',
-    departTime: parsed.departTime || '',
-    departEnd: parsed.departEnd || '',
-    passengers: parsed.passengers || 1,
-    seatType: parsed.seatType || '',
-    price: parsed.price ?? '',
-    highwayFee: parsed.highwayFee ?? '',
-    highwayBy: parsed.highwayBy || 'passenger',
-    note: parsed.note || '',
-    rawText: rawText || '',
-  };
+  batchEditIdx.value = -1;
+  formInitial.value = toOrderFields(parsed, rawText);
   formOpen.value = true;
 }
 
@@ -110,6 +150,16 @@ function doParsePaste() {
 }
 
 function onSave(fields) {
+  if (batchEditIdx.value >= 0) {
+    const item = batchItems.value[batchEditIdx.value];
+    if (item) {
+      item.data = { ...item.data, ...fields, priceUncertain: false };
+      item.checked = true;
+    }
+    batchEditIdx.value = -1;
+    formOpen.value = false;
+    return;
+  }
   if (editingId.value) {
     updateOrder(editingId.value, fields);
     flash('已更新并重新评估');
@@ -121,6 +171,7 @@ function onSave(fields) {
 
 function onEdit(order) {
   editingId.value = order.id;
+  batchEditIdx.value = -1;
   formInitial.value = {
     platform: order.platform,
     originText: order.originText,
@@ -132,6 +183,13 @@ function onEdit(order) {
     price: order.price,
     highwayFee: order.highwayFee,
     highwayBy: order.highwayBy,
+    paid: !!order.paid,
+    bonus: Number(order.bonus) || 0,
+    pickupKm: order.pickupKm ?? null,
+    dropoffKm: order.dropoffKm ?? null,
+    orderKm: order.orderKm ?? null,
+    matchPct: order.matchPct ?? null,
+    priceUncertain: !!order.priceUncertain,
     note: order.note,
     rawText: order.rawText,
   };
@@ -140,6 +198,14 @@ function onEdit(order) {
 
 function onRemove(order) {
   if (confirm('删除这笔订单？')) removeOrder(order.id);
+}
+
+function onClearAll() {
+  if (!state.orders.length) return;
+  if (confirm(`清空全部 ${state.orders.length} 笔候选订单？（流水记录和设置保留）`)) {
+    clearOrders();
+    flash('已清空候选订单');
+  }
 }
 
 function onRecord(order) {
@@ -157,18 +223,92 @@ function pickImage() {
 }
 
 async function onFile(e) {
-  const file = e.target.files?.[0];
+  const files = Array.from(e.target.files || []);
   e.target.value = '';
-  if (!file) return;
+  if (!files.length) return;
   busyImage.value = true;
+  imgProgress.value = { done: 0, total: files.length, ordersFound: 0 };
   try {
-    const parsed = await recognizeOrderImage(file, state.settings.vision);
-    openFromParsed(parsed, '[截图识别]');
+    const { trip, orders, errors } = await recognizeOrderImages(files, state.settings.vision, {
+      concurrency: 3,
+      onProgress: (p) => {
+        imgProgress.value = p;
+      },
+    });
+    if (!orders.length) {
+      flash(errors[0] || '未在截图中识别到订单');
+      return;
+    }
+    // 只有 1 张图且只识出 1 单（单笔详情页）→ 直接弹原表单快速确认
+    if (files.length === 1 && orders.length === 1 && !trip) {
+      openFromParsed(orders[0], '[截图识别]');
+      return;
+    }
+    // 多单 / 多图 → 进轻量批量确认清单
+    batchItems.value = orders.map((o) => ({
+      checked: true,
+      data: toOrderFields(o, '[截图识别]'),
+    }));
+    batchTrip.value = trip && (trip.origin || trip.dest) ? trip : null;
+    batchSyncTrip.value = !!(batchTrip.value && (!state.trip.originText || !state.trip.destText));
+    batchOpen.value = true;
+    if (errors.length) {
+      flash(`部分图片失败（${errors.length}/${files.length}）：${errors[0]}`);
+    }
   } catch (err) {
     flash(err?.message || '截图识别失败');
   } finally {
     busyImage.value = false;
   }
+}
+
+function editBatchItem(idx) {
+  const item = batchItems.value[idx];
+  if (!item) return;
+  editingId.value = null;
+  batchEditIdx.value = idx;
+  formInitial.value = { ...item.data };
+  formOpen.value = true;
+}
+
+function confirmBatchImport() {
+  if (batchSyncTrip.value && batchTrip.value) {
+    if (batchTrip.value.origin) {
+      state.trip.originText = batchTrip.value.origin;
+      state.trip.origin = null;
+    }
+    if (batchTrip.value.dest) {
+      state.trip.destText = batchTrip.value.dest;
+      state.trip.dest = null;
+    }
+  }
+  const toAdd = batchItems.value
+    .filter((x) => x.checked && x.data.originText && x.data.destText)
+    .map((x) => ({
+      ...x.data,
+      price: Number(x.data.price) || 0,
+      highwayFee: Number(x.data.highwayFee) || 0,
+      passengers: Math.min(4, Math.max(1, Number(x.data.passengers) || 1)),
+    }));
+  if (toAdd.length) {
+    addOrders(toAdd);
+    flash(`已导入 ${toAdd.length} 笔订单并开始评估`);
+  }
+  batchOpen.value = false;
+  batchItems.value = [];
+  batchTrip.value = null;
+}
+
+function toggleAllBatch(val) {
+  for (const item of batchItems.value) item.checked = val;
+}
+
+function platOf(key) {
+  return PLATFORM_MAP[key] || PLATFORM_MAP.other;
+}
+
+function goCombine() {
+  state.ui.activeTab = 'combine';
 }
 </script>
 
@@ -181,24 +321,36 @@ async function onFile(e) {
     <div class="quick-add">
       <button class="btn soft" @click="openPaste">📋 粘贴订单</button>
       <button class="btn soft" :disabled="busyImage" @click="pickImage">
-        {{ busyImage ? '识别中…' : '📷 截图识别' }}
+        {{ busyImage ? `识别中 ${imgProgress.done}/${imgProgress.total}…` : '📷 批量识图' }}
       </button>
       <button class="btn" @click="openManual">✏️ 手动录入</button>
     </div>
-    <input ref="fileInput" type="file" accept="image/*" hidden @change="onFile" />
-    <div class="hint" style="margin-top: 8px">
-      截图识别：手机上也可以在相册/输入法里长按“提取文字”，复制后点左边「粘贴订单文本」。
+    <input ref="fileInput" type="file" accept="image/*" multiple hidden @change="onFile" />
+    <div v-if="busyImage" style="margin-top: 8px">
+      <div class="progress">
+        <i :style="{ width: (imgProgress.total ? Math.max(12, Math.round((imgProgress.done / imgProgress.total) * 100)) : 20) + '%' }"></i>
+      </div>
+      <div class="hint" style="text-align: center; margin-top: 4px">
+        正在并行识别 {{ imgProgress.total }} 张截图（已完成 {{ imgProgress.done }}/{{ imgProgress.total }}，已提 {{ imgProgress.ordersFound }} 单）…
+      </div>
+    </div>
+    <div v-else class="hint" style="margin-top: 8px">
+      支持一次选多张列表截图，自动提取全部可见订单并去重；也可以在相册长按“提取文字”后点左边粘贴。
     </div>
   </div>
 
   <section class="col">
     <div class="card-title" style="padding: 0 2px">
       <h2>候选订单（{{ state.orders.length }}）</h2>
-      <button class="btn sm ghost" :disabled="!state.orders.length" @click="evaluateAll()">↻ 重算全部</button>
+      <div class="row" style="gap: 4px">
+        <button v-if="state.orders.length >= 2" class="btn sm soft" @click="goCombine">🧩 去凑单</button>
+        <button class="btn sm ghost" :disabled="!state.orders.length" @click="evaluateAll()">↻ 重算</button>
+        <button v-if="state.orders.length" class="btn sm ghost" style="color: var(--bad)" @click="onClearAll">清空</button>
+      </div>
     </div>
 
     <div v-if="!state.orders.length" class="card empty">
-      还没有订单。<br />把乘客发的订单文案粘贴进来，或者手动录入。
+      还没有订单。<br />点「📷 批量识图」一次选多张列表截图，或粘贴订单文案。
     </div>
 
     <div v-else-if="!tripReady" class="notice">
@@ -214,6 +366,74 @@ async function onFile(e) {
       @record="onRecord(o)"
     />
   </section>
+
+  <!-- 批量识图确认清单 -->
+  <div v-if="batchOpen" class="modal-backdrop" @click.self="batchOpen = false">
+    <div class="modal">
+      <div class="modal-head">
+        <h3>识图结果确认（{{ batchItems.length }} 单）</h3>
+        <button class="btn ghost" @click="batchOpen = false">✕</button>
+      </div>
+
+      <label v-if="batchTrip" class="notice info row" style="gap: 8px; cursor: pointer">
+        <input type="checkbox" v-model="batchSyncTrip" />
+        <span>同步截图路线为当前行程：<b>{{ batchTrip.origin || '—' }} → {{ batchTrip.dest || '—' }}</b></span>
+      </label>
+
+      <div class="row-between">
+        <div class="row" style="gap: 6px">
+          <button class="btn sm" @click="toggleAllBatch(true)">全选</button>
+          <button class="btn sm ghost" @click="toggleAllBatch(false)">全不选</button>
+        </div>
+        <span class="hint">已选 {{ batchCheckedCount }} / {{ batchItems.length }} · 点单项可微调</span>
+      </div>
+
+      <div class="col" style="gap: 6px; max-height: 52vh; overflow-y: auto">
+        <div
+          v-for="(item, idx) in batchItems"
+          :key="idx"
+          class="row"
+          style="gap: 8px; padding: 9px 10px; border-radius: 10px; background: var(--card-2); align-items: flex-start"
+        >
+          <input type="checkbox" v-model="item.checked" style="margin-top: 4px" />
+          <div class="grow col" style="gap: 3px; min-width: 0" @click="editBatchItem(idx)">
+            <div class="row-wrap" style="gap: 4px">
+              <span class="plat" style="font-size: 12px">
+                <span class="dot" :style="{ background: platOf(item.data.platform).color }">{{ platOf(item.data.platform).short }}</span>
+              </span>
+              <span v-if="item.data.departTime" class="pill plain">{{ item.data.departTime }}{{ item.data.departEnd ? '-' + item.data.departEnd : '' }}</span>
+              <span v-if="item.data.seatType === 'exclusive'" class="pill bad">独享</span>
+              <span v-if="item.data.paid" class="pill good">已支付</span>
+              <span v-if="item.data.highwayBy === 'driver'" class="pill bad">不出高速费</span>
+              <span v-else-if="item.data.highwayBy === 'split'" class="pill fair">高速平摊</span>
+              <span v-if="item.data.priceUncertain" class="pill fair">⚠️ 价格被挡</span>
+              <span class="grow"></span>
+              <span class="strong mono" :style="item.data.priceUncertain ? 'color: var(--fair)' : ''">
+                ¥{{ item.data.price !== '' && item.data.price !== null ? yuan(item.data.price) : '?' }}
+              </span>
+            </div>
+            <div style="font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">
+              {{ item.data.originText || '未识别起点' }} → {{ item.data.destText || '未识别终点' }}
+            </div>
+            <div class="tiny muted">
+              {{ item.data.passengers }}人
+              <template v-if="item.data.pickupKm != null"> · 接驾 {{ item.data.pickupKm }}km</template>
+              <template v-if="item.data.dropoffKm != null"> · 终点偏离 {{ item.data.dropoffKm }}km</template>
+              <template v-if="item.data.bonus"> · 含奖 ¥{{ item.data.bonus }}</template>
+            </div>
+          </div>
+          <button class="btn sm ghost" @click="editBatchItem(idx)">改</button>
+        </div>
+      </div>
+
+      <div class="modal-foot">
+        <button class="btn" @click="batchOpen = false">取消</button>
+        <button class="btn primary" :disabled="!batchCheckedCount" @click="confirmBatchImport">
+          导入已选（{{ batchCheckedCount }} 单）
+        </button>
+      </div>
+    </div>
+  </div>
 
   <!-- 粘贴文本弹层 -->
   <div v-if="pasteOpen" class="modal-backdrop" @click.self="pasteOpen = false">
@@ -242,8 +462,8 @@ async function onFile(e) {
   <OrderForm
     v-if="formOpen"
     :initial="formInitial"
-    :title="editingId ? '编辑订单' : '录入订单'"
+    :title="batchEditIdx >= 0 ? '修改识图订单' : editingId ? '编辑订单' : '录入订单'"
     @save="onSave"
-    @close="formOpen = false"
+    @close="formOpen = false; batchEditIdx = -1"
   />
 </template>

@@ -196,4 +196,15 @@ describe('evaluateOrder 时间段订单', () => {
     expect(d.lateMin).toBe(35);
     expect(d.verdict).toBe('fair');
   });
+
+  it('车主承担高速费但未填金额 → reasons 里有醒目提醒', () => {
+    const r = evaluateOrder({
+      order: { ...baseOrder, highwayFee: 0, highwayBy: 'driver' },
+      trip,
+      legs,
+      settings,
+    });
+    expect(r.reasons.join(' ')).toContain('高速费');
+    expect(r.reasons.join(' ')).toContain('未填金额');
+  });
 });

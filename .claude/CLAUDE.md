@@ -34,6 +34,10 @@
 11. 部署：仓库 `lllyp78/sfc-advisor` 的 main 分支 → GitHub Actions 自动发布到 Pages。提交前确认没有把高德 key、视觉 API key、测试数据写进仓库文件（key 只在用户浏览器 localStorage）。
 
 ## 最近更新记录
+- 2026-12-20 v0.2.4：实战体验优化两步全落地——
+  ① 批量识图与硬伤修复：`vision.js` 改为提取列表图全部可见订单 + 顶部常用路线、`recognizeOrderImages` 多图并行（并发 3）+ 自动去重 + `cleanAddressText` 清理省略号/残缺括号；`EvaluateView` 支持 `multiple` 选图、进度条与轻量「批量确认清单」（含价格被遮挡提示、一键同步行程）；
+  ② 算账与凑单纠偏：`parser.js` / `vision.js` 把「不出高速费」识别为 `driver`（车主承担），`pricing.js` 对车主承担但未填金额给醒目提醒；`planner.js` 新增 `maxOnboardWaitMin`（默认 20 分，车上已有乘客时禁止长时间干等），并修复 `avoidDriverToll` 对零金额车主高速费漏放；
+  ③ 手机端顺手度：`TripCard` 可折叠 + 常用路线保存/一键切换；估算模式同城坍缩为 0km 时用截图接驾/偏离/订单距离兜底；`OrderCard` 提亮「已支付」「不出高速费」「含奖」「价格被挡」徽章；`SettingsView` 新增默认平台与载客等待上限；`CombineView` 约束默认折叠+自动全选；`EvaluateView` 增加「去凑单」和「清空」按钮。155 个测试全绿。
 - 2026-12-20 v0.2.3：Cloudflare Worker 识图中转上线——`cloudflare/worker.js`（Origin 白名单 CORS、Bearer 口令校验、
   请求/响应流式透传省 CPU、转发 `opencode.ai/inference/go/openai/v1/chat/completions`，带 `x-opencode-session` + 自有 UA；
   无 /debug）；`scripts/deploy_worker.py` 走 Cloudflare API 部署（workers.dev 子域 lllyp78-sfc、worker 名 sfc-vision-proxy、

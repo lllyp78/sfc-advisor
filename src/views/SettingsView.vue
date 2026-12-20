@@ -101,8 +101,20 @@ async function testRoute() {
         <input class="input" type="number" inputmode="numeric" step="5" min="0" v-model.number="state.settings.timeWindowMin" />
       </div>
       <div class="field">
+        <label>载客等待上限（分，0=不限）</label>
+        <input class="input" type="number" inputmode="numeric" step="5" min="0" v-model.number="state.settings.maxOnboardWaitMin" />
+      </div>
+    </div>
+    <div class="row">
+      <div class="field">
         <label>估算系数（直线→驾驶）</label>
         <input class="input" type="number" inputmode="decimal" step="0.05" min="1" max="2" v-model.number="state.settings.routeFactor" />
+      </div>
+      <div class="field">
+        <label>默认平台（识图兜底）</label>
+        <select class="input" v-model="state.settings.defaultPlatform">
+          <option v-for="p in PLATFORMS" :key="p.key" :value="p.key">{{ p.name }}</option>
+        </select>
       </div>
     </div>
     <div class="hint">

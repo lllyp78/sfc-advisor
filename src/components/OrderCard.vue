@@ -22,6 +22,11 @@ const maxDetour = computed(() => Number(state.settings.maxDetourKm) || 15);
       <span class="pill plain">{{ order.passengers }}人</span>
       <span v-if="order.seatType === 'exclusive'" class="pill bad">独享</span>
       <span v-else-if="order.seatType === 'share'" class="pill plain">愿拼</span>
+      <span v-if="order.paid" class="pill good">已支付</span>
+      <span v-if="order.highwayBy === 'driver'" class="pill bad">不出高速费</span>
+      <span v-else-if="order.highwayBy === 'split'" class="pill fair">高速平摊</span>
+      <span v-if="order.bonus" class="pill plain">含奖¥{{ yuan(order.bonus) }}</span>
+      <span v-if="order.priceUncertain" class="pill fair">⚠️ 价格被挡</span>
       <span class="grow"></span>
       <span class="price">¥{{ yuan(order.price) }}</span>
     </div>
@@ -39,7 +44,9 @@ const maxDetour = computed(() => Number(state.settings.maxDetourKm) || 15);
     <template v-else-if="ev">
       <div class="row-between">
         <span class="pill" :class="ev.verdict">{{ VERDICT_META[ev.verdict].icon }} {{ VERDICT_META[ev.verdict].label }}</span>
-        <span class="tiny muted">{{ ev.source === 'amap' ? '高德路线' : '估算路线' }}</span>
+        <span class="tiny muted">
+          {{ ev.source === 'amap' ? '高德路线' : ev.source === 'screenshot' ? '估算(含截图距离)' : '估算路线' }}
+        </span>
       </div>
 
       <div class="metrics">

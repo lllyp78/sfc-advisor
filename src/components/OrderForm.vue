@@ -44,6 +44,13 @@ function save() {
     price: Number(draft.price) || 0,
     highwayFee: Number(draft.highwayFee) || 0,
     highwayBy: draft.highwayBy || 'passenger',
+    paid: !!draft.paid,
+    bonus: Number(draft.bonus) || 0,
+    pickupKm: draft.pickupKm ?? null,
+    dropoffKm: draft.dropoffKm ?? null,
+    orderKm: draft.orderKm ?? null,
+    matchPct: draft.matchPct ?? null,
+    priceUncertain: false,
     note: String(draft.note || '').trim(),
     rawText: draft.rawText || '',
   });

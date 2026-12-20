@@ -38,6 +38,8 @@ export const DEFAULT_SETTINGS = {
   seats: 3,
   routeFactor: 1.3,
   timeWindowMin: 30,
+  maxOnboardWaitMin: 20, // 车上已有乘客时，接下一单最多干等分钟数；0 = 不限
+  defaultPlatform: 'didi', // 常用默认平台（识图看不出 logo 时自动使用）
   // ---- 组合约束（凑单页「本趟约束」面板，存这里以便下次打开还在）----
   maxOrders: 3, // 本趟最多接几单；0 = 不限（仍受座位数限制）
   minProfit: 0, // 最少总净利（元）
@@ -65,10 +67,12 @@ export function mergeSettings(saved) {
     if (typeof v === 'number' && Number.isFinite(v)) platforms[key] = { feeRate: v };
   }
   const objective = ['net', 'hourly', 'perKm'].includes(s.objective) ? s.objective : DEFAULT_SETTINGS.objective;
+  const defaultPlatform = PLATFORM_MAP[s.defaultPlatform] ? s.defaultPlatform : DEFAULT_SETTINGS.defaultPlatform;
   return {
     ...DEFAULT_SETTINGS,
     ...s,
     objective,
+    defaultPlatform,
     platforms,
     vision: { ...DEFAULT_SETTINGS.vision, ...(s.vision || {}) },
   };

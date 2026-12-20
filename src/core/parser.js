@@ -85,9 +85,9 @@ export function parseOrderText(raw) {
   }
 
   // 价格：优先 "¥35.5" / "35.5元"；避开"高速费xx元"和"平台奖xx元"（奖励含在车费里）
-  // 注意：先去掉「可以协商高速费/承担全部高速费」这种标签短语，否则后面的价格会被当成高速费金额吃掉
+  // 注意：先去掉「可以协商高速费/承担全部高速费/不出高速费」这种标签短语，否则后面的价格会被当成高速费金额吃掉
   const withoutNoise = text
-    .replace(/可以协商高速费|承担全部高速费|全部高速费|协商高速费/g, ' ')
+    .replace(/可以协商高速费|承担全部高速费|全部高速费|协商高速费|不承担高速费|不出高速费/g, ' ')
     .replace(/高速费?\s*[:：]?\s*\d+(?:\.\d+)?\s*元?/g, ' ')
     .replace(/平台奖\s*[:：]?\s*\d+(?:\.\d+)?\s*元?/g, ' ');
   const pm = withoutNoise.match(/[¥￥]\s*(\d+(?:\.\d+)?)/) || withoutNoise.match(/(\d+(?:\.\d+)?)\s*元/);
@@ -107,11 +107,12 @@ export function parseOrderText(raw) {
   }
 
   // 高速费金额（先剔除标签短语，避免把「可以协商高速费 82.3元」的 82.3 当高速费金额）
-  const forToll = text.replace(/可以协商高速费|承担全部高速费|全部高速费|协商高速费/g, ' ');
+  const forToll = text.replace(/可以协商高速费|承担全部高速费|全部高速费|协商高速费|不承担高速费|不出高速费/g, ' ');
   const hw = forToll.match(/高速费?\s*[:：]?\s*(\d+(?:\.\d+)?)\s*元?/);
   if (hw) out.highwayFee = Number(hw[1]);
-  // 滴滴顺风车标签：「承担全部高速费」= 乘客承担；「可以协商高速费」= 可协商（按乘客承担、不计成本）
-  if (/承担全部高速费|全部高速费/.test(text)) out.highwayBy = 'passenger';
+  // 滴滴顺风车标签：「承担全部高速费」= 乘客承担；「不出高速费」= 车主承担；「可以协商高速费」= 可协商（按乘客承担、不计成本）
+  if (/不出高速费|不承担高速费/.test(text)) out.highwayBy = 'driver';
+  else if (/承担全部高速费|全部高速费/.test(text)) out.highwayBy = 'passenger';
   else if (/可以协商高速费|协商高速费|协商高速/.test(text)) out.highwayBy = 'negotiable';
   // 其它“谁承担”的文字识别
   if (out.highwayBy === null) {

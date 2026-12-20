@@ -120,4 +120,11 @@ describe('滴滴顺风车车主端截图/OCR 文本（真实格式）', () => {
     expect(r.highwayFee).toBeNull();
     expect(r.highwayBy).toBe('passenger');
   });
+
+  it('"不出高速费"识别为车主承担（driver）且不干扰车费', () => {
+    const r = parseOrderText('94%顺路 今天13:20-13:35 广州市·番禺区中国农业银行 15.3km 深圳市·龙华区高坳新村 25.8km 订单里程91.7km 不出高速费 含平台奖50元 95.9元 1人愿拼');
+    expect(r.price).toBe(95.9);
+    expect(r.highwayFee).toBeNull();
+    expect(r.highwayBy).toBe('driver');
+  });
 });

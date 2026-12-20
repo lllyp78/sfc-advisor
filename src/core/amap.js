@@ -8,6 +8,7 @@
 // 这里用「全局串行队列 + 最小间隔 + 限流重试」保证不触发限流。
 
 import { haversineKm } from './geo.js';
+import { cleanAddressText } from './vision.js';
 
 const BASE = 'https://restapi.amap.com';
 // 访问过频 / QPS 超限类 infocode，等一会儿重试
@@ -82,7 +83,7 @@ export function createAmapRouter(key, { fetchImpl, sleepImpl, minIntervalMs = DE
   return {
     mode: 'amap',
     async geocode(text) {
-      const raw = String(text || '').trim();
+      const raw = cleanAddressText(text);
       if (!raw) return null;
       const url = `${BASE}/v3/geocode/geo?key=${encodeURIComponent(key)}&address=${encodeURIComponent(raw)}`;
       const data = await getJson(url);

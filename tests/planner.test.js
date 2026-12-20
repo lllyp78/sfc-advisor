@@ -388,3 +388,31 @@ describe('planCombos：出发时间段 [departTime, departEnd]', () => {
     expect(r2.excluded[0].reason).toContain('晚到');
   });
 });
+
+describe('planCombos：载客等待上限 & 零金额车主高速费', () => {
+  it('车上已有乘客时，接下一单干等超过 maxOnboardWaitMin → 该组合不可行', () => {
+    const o1 = { px: 0, py: 0, dx: 95, dy: 0, price: 100, departTime: '13:35', departEnd: '13:50' };
+    const o2 = { px: 0, py: 0, dx: 95, dy: 0, price: 95, departTime: '16:15', departEnd: '16:30' };
+    // 默认 maxOnboardWaitMin=20：13:35 接 o1 后带着乘客干等 160 分钟接 o2 → 不可拼，只能各自单跑
+    const w = makeWorld([o1, o2], { maxOnboardWaitMin: 20 });
+    const r = planCombos({ trip: { departTime: '13:30' }, orders: w.orders, getLeg: w.getLeg, settings: w.settings });
+    expect(r.plans.some((p) => p.orderIdxs.length === 2)).toBe(false);
+    expect(r.plans.some((p) => p.orderIdxs.join() === '0')).toBe(true);
+    expect(r.plans.some((p) => p.orderIdxs.join() === '1')).toBe(true);
+
+    // 设为 0（不限）时允许拼
+    const w0 = makeWorld([o1, o2], { maxOnboardWaitMin: 0 });
+    const r0 = planCombos({ trip: { departTime: '13:30' }, orders: w0.orders, getLeg: w0.getLeg, settings: w0.settings });
+    expect(r0.plans.some((p) => p.orderIdxs.length === 2)).toBe(true);
+  });
+
+  it('avoidDriverToll 对 highwayFee=0 的“不出高速费”单也生效', () => {
+    const w = makeWorld([
+      { ...A, highwayFee: 0, highwayBy: 'driver' },
+      { ...B, highwayFee: 0, highwayBy: 'passenger' },
+    ], { avoidDriverToll: true });
+    const r = planCombos({ trip: { departTime: '' }, orders: w.orders, getLeg: w.getLeg, settings: w.settings });
+    expect(r.excluded.map((e) => e.idx)).toEqual([0]);
+    expect(r.plans.every((p) => !p.orderIdxs.includes(0))).toBe(true);
+  });
+});

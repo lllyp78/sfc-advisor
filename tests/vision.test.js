@@ -1,5 +1,11 @@
 import { describe, it, expect } from 'vitest';
-import { extractJson, normalizeVisionResult } from '../src/core/vision.js';
+import {
+  extractJson,
+  normalizeVisionResult,
+  normalizeVisionBatch,
+  cleanAddressText,
+  dedupeOrders,
+} from '../src/core/vision.js';
 
 describe('extractJson', () => {
   it('纯 JSON', () => {
@@ -63,5 +69,70 @@ describe('normalizeVisionResult 新字段（时间段 / 愿拼独享 / 可协商
   });
   it('highwayBy negotiable', () => {
     expect(normalizeVisionResult({ highwayBy: 'negotiable' }).highwayBy).toBe('negotiable');
+  });
+  it('note 里含"不出高速费"时自动纠偏 highwayBy 为 driver', () => {
+    const r = normalizeVisionResult({ highwayBy: 'passenger', note: '94%顺路；不出高速费' });
+    expect(r.highwayBy).toBe('driver');
+  });
+  it('扩展字段：paid / bonus / pickupKm / dropoffKm / orderKm / priceUncertain', () => {
+    const r = normalizeVisionResult({
+      origin: '广州市·番禺区中国农业银行(德安…',
+      dest: '深圳市·宝安区青春庭园',
+      price: 93.5,
+      paid: true,
+      bonus: 50,
+      pickupKm: 6.4,
+      dropoffKm: 5.6,
+      orderKm: 92.7,
+      matchPct: 95,
+      priceUncertain: true,
+    });
+    expect(r.origin).toBe('广州市·番禺区中国农业银行');
+    expect(r.paid).toBe(true);
+    expect(r.bonus).toBe(50);
+    expect(r.pickupKm).toBe(6.4);
+    expect(r.dropoffKm).toBe(5.6);
+    expect(r.orderKm).toBe(92.7);
+    expect(r.matchPct).toBe(95);
+    expect(r.priceUncertain).toBe(true);
+  });
+});
+
+describe('cleanAddressText / normalizeVisionBatch / dedupeOrders', () => {
+  it('清理截断省略号和未闭合括号', () => {
+    expect(cleanAddressText('广州市·番禺区中国农业银行(德安…')).toBe('广州市·番禺区中国农业银行');
+    expect(cleanAddressText('深圳市·福田区皇岗口岸-B3层-C1...')).toBe('深圳市·福田区皇岗口岸-B3层-C1');
+    expect(cleanAddressText('广州市·黄埔区泰景花园(大沙北路)')).toBe('广州市·黄埔区泰景花园(大沙北路)');
+  });
+
+  it('normalizeVisionBatch 支持 {trip, orders} / 数组 / 单对象', () => {
+    const b1 = normalizeVisionBatch({
+      trip: { origin: '大学城南地铁站C口', dest: '宝安电子城' },
+      orders: [
+        { origin: 'A', dest: 'B', price: 90 },
+        { origin: 'C', dest: 'D', price: 80 },
+      ],
+    });
+    expect(b1.trip).toEqual({ origin: '大学城南地铁站C口', dest: '宝安电子城' });
+    expect(b1.orders.length).toBe(2);
+
+    const b2 = normalizeVisionBatch([{ origin: 'A', dest: 'B', price: 50 }]);
+    expect(b2.trip).toBeNull();
+    expect(b2.orders.length).toBe(1);
+
+    const b3 = normalizeVisionBatch({ origin: 'A', dest: 'B', price: 50 });
+    expect(b3.orders.length).toBe(1);
+  });
+
+  it('dedupeOrders 合并重复单，优先保留价格完整项', () => {
+    const list = [
+      { origin: '广州市·番禺区雅居乐', dest: '深圳市·宝安区青春庭园', departTime: '16:15', price: 93, priceUncertain: true },
+      { origin: '广州市·番禺区雅居乐', dest: '深圳市·宝安区青春庭园', departTime: '16:15', price: 93.5 },
+      { origin: '广州市·天河区猎德', dest: '深圳市·福田区皇岗', departTime: '14:00', price: 97.19 },
+    ];
+    const deduped = dedupeOrders(list);
+    expect(deduped.length).toBe(2);
+    expect(deduped[0].price).toBe(93.5);
+    expect(deduped[0].priceUncertain).toBeUndefined();
   });
 });

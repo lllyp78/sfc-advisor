@@ -33,6 +33,7 @@ export function readConstraints(settings = {}) {
     maxDetourKm: num(settings.maxDetourKm, 15),
     minHourly: num(settings.minHourly, 30),
     timeWindowMin: num(settings.timeWindowMin, 30),
+    maxOnboardWaitMin: Math.max(0, Math.round(num(settings.maxOnboardWaitMin, 20))), // 0 = 不限
   };
 }
 
@@ -132,8 +133,7 @@ export function planCombos({ trip, orders, getLeg, settings, options = {} }) {
       result.excluded.push({ idx: gIdx, reason: `${pax} 人超过座位数 ${c.seats}` });
       return;
     }
-    const hw = Number(o.highwayFee) || 0;
-    if (c.avoidDriverToll && hw > 0 && (o.highwayBy === 'driver' || o.highwayBy === 'split')) {
+    if (c.avoidDriverToll && (o.highwayBy === 'driver' || o.highwayBy === 'split')) {
       result.excluded.push({ idx: gIdx, reason: '高速费需车主承担（已设置不接受）' });
       return;
     }
@@ -187,10 +187,15 @@ export function planCombos({ trip, orders, getLeg, settings, options = {} }) {
         etaMin: Math.round(elapsed),
       };
       if (ev.type === 'pickup') {
+        const hadOnboard = onboard > 0;
         onboard += cd.pax;
         if (onboard > c.seats) return null;
         // 时间窗 [departTime, departEnd]（没填 departEnd 就是单时间点）：早到要等，晚于结束超宽容不可行
         const wt = windowTiming(tripStart, elapsed, cd.departMin, cd.departEndMin, c.timeWindowMin);
+        if (hadOnboard && c.maxOnboardWaitMin > 0 && wt.waitMin > c.maxOnboardWaitMin) {
+          if (failInfo) failInfo.reason = `车上已有乘客，需干等 ${wt.waitMin} 分钟（上限 ${c.maxOnboardWaitMin} 分钟）`;
+          return null;
+        }
         if (wt.waitMin > 0) {
           waitMin += wt.waitMin;
           elapsed += wt.waitMin;

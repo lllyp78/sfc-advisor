@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, watch } from 'vue';
+import { ref, computed, watch, onMounted } from 'vue';
 import { state, solveCombos } from '../store.js';
 import { PLATFORM_MAP } from '../core/defaults.js';
 import { OBJECTIVES } from '../core/planner.js';
@@ -7,6 +7,7 @@ import { yuan, fmtMin, addMinToClock, VERDICT_META } from '../format.js';
 
 const MAX_SELECT = 30;
 const selected = ref([]);
+const constraintsOpen = ref(false);
 const computing = ref(false);
 const progress = ref({ phase: '', done: 0, total: 0 });
 const error = ref('');
@@ -22,6 +23,24 @@ const tripReady = computed(
 const objectiveLabel = computed(
   () => OBJECTIVES.find((o) => o.key === state.settings.objective)?.label || '净赚优先',
 );
+
+const constraintSummary = computed(() => {
+  const s = state.settings;
+  const parts = [objectiveLabel.value];
+  if (Number(s.maxOrders) > 0) parts.push(`最多${s.maxOrders}单`);
+  if (Number(s.minProfit) > 0) parts.push(`净利≥¥${s.minProfit}`);
+  if (Number(s.maxTotalKm) > 0) parts.push(`里程≤${s.maxTotalKm}km`);
+  if (s.latestArrival) parts.push(`${s.latestArrival}前到`);
+  if (Number(s.maxOnboardWaitMin) > 0) parts.push(`载客等≤${s.maxOnboardWaitMin}分`);
+  if (s.avoidDriverToll) parts.push('不接车主出高速费');
+  return parts.join(' · ');
+});
+
+onMounted(() => {
+  if (!selected.value.length && state.orders.length) {
+    selected.value = state.orders.slice(0, MAX_SELECT).map((o) => o.id);
+  }
+});
 
 // 勾选变化 / 订单被删除 → 旧结果作废
 watch(
@@ -45,6 +64,7 @@ watch(
       state.settings.maxDetourKm,
       state.settings.seats,
       state.settings.timeWindowMin,
+      state.settings.maxOnboardWaitMin,
       state.settings.minHourly,
       state.ui.conservativeReturn,
       state.trip.originText,
@@ -157,54 +177,65 @@ const otherCount = computed(() => {
     <div v-else class="notice">还没填计划行程，先去「评估」页填好出发地和目的地。</div>
   </div>
 
-  <!-- 本趟约束 -->
+  <!-- 本趟约束（默认收起成一行摘要，省首屏空间） -->
   <div class="card col">
-    <div class="card-title">
+    <div class="card-title" style="cursor: pointer" @click="constraintsOpen = !constraintsOpen">
       <h2>本趟约束</h2>
-      <span class="sub">0 或留空 = 不限</span>
+      <span class="sub">{{ constraintsOpen ? '收起 ▲' : '展开修改 ▼' }}</span>
     </div>
-    <div class="row">
-      <div class="field">
-        <label>最多接单数（0=不限）</label>
-        <input class="input" type="number" inputmode="numeric" min="0" max="10" step="1" v-model.number="state.settings.maxOrders" />
+    <div v-if="!constraintsOpen" class="hint" style="cursor: pointer" @click="constraintsOpen = true">
+      {{ constraintSummary }}
+    </div>
+    <template v-else>
+      <div class="row">
+        <div class="field">
+          <label>最多接单数（0=不限）</label>
+          <input class="input" type="number" inputmode="numeric" min="0" max="10" step="1" v-model.number="state.settings.maxOrders" />
+        </div>
+        <div class="field">
+          <label>最少总利润（元）</label>
+          <input class="input" type="number" inputmode="decimal" min="0" step="10" v-model.number="state.settings.minProfit" />
+        </div>
+      </div>
+      <div class="row">
+        <div class="field">
+          <label>最大总里程（km，0=不限）</label>
+          <input class="input" type="number" inputmode="decimal" min="0" step="10" v-model.number="state.settings.maxTotalKm" />
+        </div>
+        <div class="field">
+          <label>最晚到达终点</label>
+          <input class="input" type="time" v-model="state.settings.latestArrival" />
+        </div>
+      </div>
+      <div class="row">
+        <div class="field">
+          <label>载客等待上限（分，0=不限）</label>
+          <input class="input" type="number" inputmode="numeric" min="0" step="5" v-model.number="state.settings.maxOnboardWaitMin" />
+        </div>
       </div>
       <div class="field">
-        <label>最少总利润（元）</label>
-        <input class="input" type="number" inputmode="decimal" min="0" step="10" v-model.number="state.settings.minProfit" />
+        <span class="field-label">排序目标</span>
+        <div class="seg">
+          <button
+            v-for="o in OBJECTIVES"
+            :key="o.key"
+            class="seg-btn"
+            :class="{ active: state.settings.objective === o.key }"
+            @click="state.settings.objective = o.key"
+          >
+            {{ o.label }}
+          </button>
+        </div>
       </div>
-    </div>
-    <div class="row">
-      <div class="field">
-        <label>最大总里程（km，0=不限）</label>
-        <input class="input" type="number" inputmode="decimal" min="0" step="10" v-model.number="state.settings.maxTotalKm" />
+      <label class="row" style="gap: 6px; font-size: 13px; cursor: pointer">
+        <input type="checkbox" v-model="state.settings.avoidDriverToll" />
+        <span>不接需要车主承担（含平摊）高速费的单</span>
+      </label>
+      <div class="hint">
+        另外还会用「设置」页里的：座位数 {{ state.settings.seats }}、最大绕路 {{ state.settings.maxDetourKm }}km、时间窗宽容 {{ state.settings.timeWindowMin }} 分钟、目标时薪 ¥{{ state.settings.minHourly }}/时。
+        最晚到达需要填了「计划出发时间」才生效。「独享」单只能单独跑、不参与拼单。
       </div>
-      <div class="field">
-        <label>最晚到达终点</label>
-        <input class="input" type="time" v-model="state.settings.latestArrival" />
-      </div>
-    </div>
-    <div class="field">
-      <span class="field-label">排序目标</span>
-      <div class="seg">
-        <button
-          v-for="o in OBJECTIVES"
-          :key="o.key"
-          class="seg-btn"
-          :class="{ active: state.settings.objective === o.key }"
-          @click="state.settings.objective = o.key"
-        >
-          {{ o.label }}
-        </button>
-      </div>
-    </div>
-    <label class="row" style="gap: 6px; font-size: 13px; cursor: pointer">
-      <input type="checkbox" v-model="state.settings.avoidDriverToll" />
-      <span>不接需要车主承担（含平摊）高速费的单</span>
-    </label>
-    <div class="hint">
-      另外还会用「设置」页里的：座位数 {{ state.settings.seats }}、最大绕路 {{ state.settings.maxDetourKm }}km、时间窗宽容 {{ state.settings.timeWindowMin }} 分钟、目标时薪 ¥{{ state.settings.minHourly }}/时。
-      最晚到达需要填了「计划出发时间」才生效。「独享」单只能单独跑、不参与拼单。
-    </div>
+    </template>
   </div>
 
   <!-- 勾选候选订单 -->
@@ -242,6 +273,8 @@ const otherCount = computed(() => {
             <span class="muted">· {{ o.passengers }}人</span>
             <span v-if="o.seatType === 'exclusive'" class="pill bad" style="margin-left: 3px">独享</span>
             <span v-else-if="o.seatType === 'share'" class="pill plain" style="margin-left: 3px">愿拼</span>
+            <span v-if="o.paid" class="pill good" style="margin-left: 3px">已支付</span>
+            <span v-if="o.highwayBy === 'driver'" class="pill bad" style="margin-left: 3px">不出高速费</span>
           </span>
           <span class="strong mono nowrap">¥{{ yuan(o.price) }}</span>
         </label>

@@ -142,6 +142,11 @@ export function evaluateOrder({ order, trip, legs, settings, conservativeReturn 
     reasons.push(`时薪 ${hourly} 元，低于目标 ${minHourly} 元/小时`);
   }
 
+  // 车主承担/平摊高速费但未填具体金额 → 额外醒目提醒（避免把实际赔钱单误判为高净利）
+  if ((order.highwayBy === 'driver' || order.highwayBy === 'split') && highwaySelf === 0) {
+    reasons.push(`⚠️ 需车主${order.highwayBy === 'split' ? '平摊' : '承担'}高速费（未填金额，实际利润更低）`);
+  }
+
   return {
     price,
     fee,
