@@ -468,4 +468,36 @@ describe('planCombos：Phase 1 & 2（锁定已接单 / 增量收益 / 跨日期 
     const r = planCombos({ trip: { departTime: '' }, orders: w.orders, getLeg: w.getLeg, settings: w.settings });
     expect(r.warnings.some((s) => s.includes('计划出发时间'))).toBe(true);
   });
+
+  it('无解时给出可一键应用的放宽建议（minProfit / maxDetourKm / latestArrival / avoidDriverToll）', () => {
+    // 1) minProfit 过高（A+B 最高净赚 73.5，设 80 → 建议降到 73）
+    const w1 = makeWorld([A, B], { minProfit: 80 });
+    const r1 = planCombos({ trip: { departTime: '' }, orders: w1.orders, getLeg: w1.getLeg, settings: w1.settings });
+    expect(r1.plans.length).toBe(0);
+    const s1 = r1.suggestions.find((s) => s.key === 'minProfit');
+    expect(s1).toBeTruthy();
+    expect(s1.value).toBe(73);
+
+    // 2) 绕路超限（F 单跑绕路 ~16.6km，上限 15 → 建议放宽到 17km）
+    const w2 = makeWorld([F], { maxDetourKm: 15 });
+    const r2 = planCombos({ trip: { departTime: '' }, orders: w2.orders, getLeg: w2.getLeg, settings: w2.settings });
+    expect(r2.plans.length).toBe(0);
+    const s2 = r2.suggestions.find((s) => s.key === 'maxDetourKm');
+    expect(s2).toBeTruthy();
+    expect(s2.value).toBeGreaterThanOrEqual(17);
+
+    // 3) 最晚到达太早（08:00 出发，100 分钟到 = 09:40，设 09:00 → 建议放宽 40 分钟到 09:40）
+    const w3 = makeWorld([A], { latestArrival: '09:00' });
+    const r3 = planCombos({ trip: { departTime: '08:00' }, orders: w3.orders, getLeg: w3.getLeg, settings: w3.settings });
+    expect(r3.plans.length).toBe(0);
+    const s3 = r3.suggestions.find((s) => s.key === 'latestArrival');
+    expect(s3).toBeTruthy();
+    expect(s3.value).toBe('09:40');
+
+    // 4) avoidDriverToll 排除全部单 → 建议关闭
+    const w4 = makeWorld([{ ...A, highwayBy: 'driver' }], { avoidDriverToll: true });
+    const r4 = planCombos({ trip: { departTime: '' }, orders: w4.orders, getLeg: w4.getLeg, settings: w4.settings });
+    expect(r4.plans.length).toBe(0);
+    expect(r4.suggestions.some((s) => s.key === 'avoidDriverToll' && s.value === false)).toBe(true);
+  });
 });

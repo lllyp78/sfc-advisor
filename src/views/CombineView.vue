@@ -1,3 +1,13 @@
+<script>
+// 跨标签页保留上次求解状态：切到「设置」改完参数回到「凑单」时自动重算或恢复结果
+const combineCache = {
+  hasRun: false,
+  sig: '',
+  results: null,
+  error: '',
+};
+</script>
+
 <script setup>
 import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue';
 import { state, solveCombos, toggleOrderLock } from '../store.js';
@@ -10,14 +20,18 @@ const selected = ref([]);
 const constraintsOpen = ref(false);
 const computing = ref(false);
 const hasRun = ref(false);
+const expandedPlans = ref(new Set([0]));
 const progress = ref({ phase: '', done: 0, total: 0 });
 const error = ref('');
-const results = ref(null); // { plans: [{combo, orders}], excluded: [{idx, reason}], stats, snap }
+const results = ref(null); // { plans: [{combo, orders}], excluded, skipped, warnings, suggestions, lockedBase, stats, snap }
 let autoRunTimer = null;
 
 const candidates = computed(() => state.orders);
 const selectedOrders = computed(() =>
   selected.value.map((id) => state.orders.find((o) => o.id === id)).filter(Boolean),
+);
+const unselectedCount = computed(() =>
+  state.orders.filter((o) => !selected.value.includes(o.id)).length,
 );
 const tripReady = computed(
   () => String(state.trip.originText || '').trim() && String(state.trip.destText || '').trim(),
@@ -38,6 +52,35 @@ const constraintSummary = computed(() => {
   return parts.join(' · ');
 });
 
+const solveSignature = computed(() =>
+  [
+    selected.value.join(','),
+    state.settings.maxOrders,
+    state.settings.minProfit,
+    state.settings.maxTotalKm,
+    state.settings.latestArrival,
+    state.settings.objective,
+    state.settings.avoidDriverToll,
+    state.settings.maxDetourKm,
+    state.settings.seats,
+    state.settings.timeWindowMin,
+    state.settings.maxOnboardWaitMin,
+    state.settings.stopBufferMin,
+    state.settings.maxPaxDetourRatio,
+    state.settings.defaultHighwayFee,
+    state.settings.minHourly,
+    state.settings.costPerKm,
+    state.settings.routeFactor,
+    state.settings.amapKey,
+    JSON.stringify(state.settings.platforms),
+    state.orders.map((o) => `${o.id}:${o.status || 'candidate'}:${o.price}:${o.departDay || 'today'}:${o.departTime || ''}`).join(','),
+    state.ui.conservativeReturn,
+    state.trip.originText,
+    state.trip.destText,
+    state.trip.departTime,
+  ].join('|'),
+);
+
 onMounted(() => {
   const saved = Array.isArray(state.ui.combineSelected)
     ? state.ui.combineSelected.filter((id) => state.orders.some((o) => o.id === id))
@@ -46,6 +89,17 @@ onMounted(() => {
     selected.value = saved.slice(0, MAX_SELECT);
   } else if (state.orders.length) {
     selected.value = state.orders.slice(0, MAX_SELECT).map((o) => o.id);
+  }
+
+  // 从其他页（如「设置」）返回：若之前求过解，未改参则秒恢复结果，改了参则自动重新求解
+  if (combineCache.hasRun) {
+    hasRun.value = true;
+    if (combineCache.sig === solveSignature.value && combineCache.results) {
+      results.value = combineCache.results;
+      error.value = combineCache.error || '';
+    } else if (tripReady.value && selectedOrders.value.length) {
+      run();
+    }
   }
 });
 
@@ -88,35 +142,11 @@ watch(
   { deep: true },
 );
 // 约束 / 计费参数 / 行程变了 → 清旧结果；若刚求过解则自动防抖重算
-watch(
-  () =>
-    [
-      state.settings.maxOrders,
-      state.settings.minProfit,
-      state.settings.maxTotalKm,
-      state.settings.latestArrival,
-      state.settings.objective,
-      state.settings.avoidDriverToll,
-      state.settings.maxDetourKm,
-      state.settings.seats,
-      state.settings.timeWindowMin,
-      state.settings.maxOnboardWaitMin,
-      state.settings.stopBufferMin,
-      state.settings.maxPaxDetourRatio,
-      state.settings.defaultHighwayFee,
-      state.settings.minHourly,
-      state.settings.costPerKm,
-      state.settings.routeFactor,
-      state.settings.amapKey,
-      JSON.stringify(state.settings.platforms),
-      state.orders.map((o) => `${o.id}:${o.status || 'candidate'}`).join(','),
-      state.ui.conservativeReturn,
-      state.trip.originText,
-      state.trip.destText,
-      state.trip.departTime,
-    ].join('|'),
-  () => scheduleReRun(),
-);
+watch(solveSignature, (nextSig, prevSig) => {
+  if (nextSig === prevSig) return;
+  if (combineCache.results && combineCache.sig === nextSig) return;
+  scheduleReRun();
+});
 
 function toggle(id) {
   const i = selected.value.indexOf(id);
@@ -128,6 +158,24 @@ function selectAll() {
 }
 function clearSel() {
   selected.value = [];
+}
+
+function addAllAndRun() {
+  selectAll();
+  run();
+}
+
+function togglePlanExpand(ri) {
+  const next = new Set(expandedPlans.value);
+  if (next.has(ri)) next.delete(ri);
+  else next.add(ri);
+  expandedPlans.value = next;
+}
+
+function applySuggestion(s) {
+  if (!s || !s.key) return;
+  state.settings[s.key] = s.value;
+  run();
 }
 
 function toggleLock(id) {
@@ -190,13 +238,19 @@ async function run() {
       excluded: res.excluded || [],
       skipped: res.skipped || [],
       warnings: res.warnings || [],
+      suggestions: res.suggestions || [],
       lockedBase: res.lockedBase || null,
       stats: res.stats,
       snap,
     };
-    if (!res.plans.length && !(res.warnings && res.warnings.length)) {
+    expandedPlans.value = new Set([0]);
+    if (!res.plans.length && !(res.warnings && res.warnings.length) && !(res.suggestions && res.suggestions.length)) {
       error.value = '没有满足约束的组合：放宽接单数 / 利润 / 里程 / 最晚到达 / 绕路，或减少勾选';
     }
+    combineCache.hasRun = true;
+    combineCache.sig = solveSignature.value;
+    combineCache.results = results.value;
+    combineCache.error = error.value;
   } catch (e) {
     error.value = e?.message || '计算出错';
   } finally {
@@ -316,6 +370,14 @@ const otherCount = computed(() => {
     </div>
     <div v-if="!candidates.length" class="empty">还没有候选订单，先去「评估」页录入。</div>
     <template v-else>
+      <div
+        v-if="selected.length && unselectedCount && selected.length < MAX_SELECT"
+        class="notice info row-between"
+        style="gap: 8px"
+      >
+        <span>有 <b>{{ unselectedCount }}</b> 笔新/未选候选单尚未参与求解</span>
+        <button class="btn sm primary" @click="addAllAndRun">加入并求解</button>
+      </div>
       <div class="row" style="gap: 6px">
         <button class="btn sm" @click="selectAll">全选</button>
         <button class="btn sm ghost" @click="clearSel">清空</button>
@@ -380,6 +442,22 @@ const otherCount = computed(() => {
     {{ results.skipped.map((s) => `${s.order.originText || '?'}→${s.order.destText || '?'}`).join('、') }}
   </div>
 
+  <!-- 无解时的放宽建议 + 一键应用 -->
+  <div v-if="results && !results.plans.length && results.suggestions && results.suggestions.length" class="card col">
+    <div class="card-title">
+      <h2>💡 当前约束无解 · 放宽建议</h2>
+    </div>
+    <div
+      v-for="(s, si) in results.suggestions"
+      :key="si"
+      class="row-between"
+      style="gap: 8px; padding: 8px 10px; border-radius: 10px; background: var(--card-2)"
+    >
+      <span style="font-size: 13px">{{ s.label }}</span>
+      <button class="btn sm primary nowrap" @click="applySuggestion(s)">应用建议</button>
+    </div>
+  </div>
+
   <template v-if="results && results.plans.length">
     <div class="card-title" style="padding: 0 2px">
       <h2>推荐方案（按{{ objectiveLabel }}排序）</h2>
@@ -395,7 +473,12 @@ const otherCount = computed(() => {
             {{ ri === 0 ? '🏆 最优' : `#${ri + 1}` }} · {{ VERDICT_META[item.combo.verdict].label }}
           </span>
         </div>
-        <span class="tiny muted">{{ item.combo.ordersCount }} 单 · 共 {{ item.combo.pax }} 位乘客</span>
+        <div class="row" style="gap: 6px">
+          <span class="tiny muted">{{ item.combo.ordersCount }} 单 · 共 {{ item.combo.pax }} 位乘客</span>
+          <button v-if="ri > 0" class="btn sm ghost" @click="togglePlanExpand(ri)">
+            {{ expandedPlans.has(ri) ? '收起 ▲' : '详情 ▼' }}
+          </button>
+        </div>
       </div>
 
       <div class="row-wrap">
@@ -434,37 +517,39 @@ const otherCount = computed(() => {
         </div>
       </div>
 
-      <div class="breakdown">
-        顺路净赚（增量）¥{{ yuan(item.combo.netIncremental) }} · 总里程 {{ yuan(item.combo.totalKm, 1) }}km · 总用时 {{ fmtMin(item.combo.totalTimeMin) }}<template v-if="item.combo.waitMin">（含等待 {{ item.combo.waitMin }} 分）</template><template v-if="item.combo.returnKm">（含返程 +{{ yuan(item.combo.returnKm, 1) }}km / +{{ fmtMin(item.combo.returnMin) }}）</template> · 每公里 ¥{{ yuan(item.combo.perKm, 2) }}<br />
-        车费 {{ yuan(item.combo.priceSum) }} − 服务费 {{ yuan(item.combo.feeSum) }} − 电费 {{ yuan(item.combo.elecFull) }}<template v-if="item.combo.hwSelf"> − 高速自付 {{ yuan(item.combo.hwSelf) }}</template><template v-if="item.combo.returnCost"> − 返程空驶 {{ yuan(item.combo.returnCost) }}</template> = {{ yuan(item.combo.netFull) }}
-      </div>
+      <template v-if="ri === 0 || expandedPlans.has(ri)">
+        <div class="breakdown">
+          顺路净赚（增量）¥{{ yuan(item.combo.netIncremental) }} · 总里程 {{ yuan(item.combo.totalKm, 1) }}km · 总用时 {{ fmtMin(item.combo.totalTimeMin) }}<template v-if="item.combo.waitMin">（含等待 {{ item.combo.waitMin }} 分）</template><template v-if="item.combo.returnKm">（含返程 +{{ yuan(item.combo.returnKm, 1) }}km / +{{ fmtMin(item.combo.returnMin) }}）</template> · 每公里 ¥{{ yuan(item.combo.perKm, 2) }}<br />
+          车费 {{ yuan(item.combo.priceSum) }} − 服务费 {{ yuan(item.combo.feeSum) }} − 电费 {{ yuan(item.combo.elecFull) }}<template v-if="item.combo.hwSelf"> − 高速自付 {{ yuan(item.combo.hwSelf) }}</template><template v-if="item.combo.returnCost"> − 返程空驶 {{ yuan(item.combo.returnCost) }}</template> = {{ yuan(item.combo.netFull) }}
+        </div>
 
-      <div class="divider"></div>
-      <div class="field-label">建议接送顺序</div>
-      <div class="step-list">
-        <div class="step">
-          <span class="no drop">起</span>
-          <span class="txt">
-            <b>出发</b> {{ state.trip.originText }}
-            <span class="muted">· {{ etaText(0) }}</span>
-          </span>
-        </div>
-        <div v-for="(s, si) in item.combo.stops" :key="si" class="step">
-          <template v-if="s.type === 'end'">
-            <span class="no drop">终</span>
-            <span class="txt"><b>到达终点</b> {{ state.trip.destText }} <span class="muted">· {{ etaText(s.etaMin) }}</span></span>
-          </template>
-          <template v-else>
-            <span class="no" :class="{ drop: s.type === 'dropoff' }">{{ s.idx + 1 }}</span>
+        <div class="divider"></div>
+        <div class="field-label">建议接送顺序</div>
+        <div class="step-list">
+          <div class="step">
+            <span class="no drop">起</span>
             <span class="txt">
-              <b>{{ s.type === 'pickup' ? '接' : '送' }} {{ s.idx + 1 }}号单</b>
-              {{ s.type === 'pickup' ? item.orders[s.idx].originText : item.orders[s.idx].destText }}
-              <span class="muted">· 约 {{ etaText(s.etaMin) }} 到</span>
-              <span v-if="s.waitMin" class="muted"> · 等 {{ s.waitMin }} 分</span>
+              <b>出发</b> {{ state.trip.originText }}
+              <span class="muted">· {{ etaText(0) }}</span>
             </span>
-          </template>
+          </div>
+          <div v-for="(s, si) in item.combo.stops" :key="si" class="step">
+            <template v-if="s.type === 'end'">
+              <span class="no drop">终</span>
+              <span class="txt"><b>到达终点</b> {{ state.trip.destText }} <span class="muted">· {{ etaText(s.etaMin) }}</span></span>
+            </template>
+            <template v-else>
+              <span class="no" :class="{ drop: s.type === 'dropoff' }">{{ s.idx + 1 }}</span>
+              <span class="txt">
+                <b>{{ s.type === 'pickup' ? '接' : '送' }} {{ s.idx + 1 }}号单</b>
+                {{ s.type === 'pickup' ? item.orders[s.idx].originText : item.orders[s.idx].destText }}
+                <span class="muted">· 约 {{ etaText(s.etaMin) }} 到</span>
+                <span v-if="s.waitMin" class="muted"> · 等 {{ s.waitMin }} 分</span>
+              </span>
+            </template>
+          </div>
         </div>
-      </div>
+      </template>
     </div>
   </template>
 

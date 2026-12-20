@@ -102,6 +102,7 @@ export function planCombos({ trip, orders, getLeg, settings, options = {} }) {
     plans: [],
     excluded: [],
     warnings: [],
+    suggestions: [], // 无解时的放宽建议：[{ key, value, label }]
     lockedBase: null,
     stats: { candidates: n, feasible: 0, mode: 'exact', objective: c.objective },
   };
@@ -143,7 +144,7 @@ export function planCombos({ trip, orders, getLeg, settings, options = {} }) {
       return;
     }
     if (c.avoidDriverToll && (o.highwayBy === 'driver' || o.highwayBy === 'split')) {
-      result.excluded.push({ idx: gIdx, reason: '高速费需车主承担（已设置不接受）' });
+      result.excluded.push({ idx: gIdx, reason: '高速费需车主承担（已设置不接受）', code: 'avoidDriverToll' });
       return;
     }
     // 跨日期防护：今天行程（非深夜 21:00 后出发）默认不混入明天订单
@@ -231,7 +232,11 @@ export function planCombos({ trip, orders, getLeg, settings, options = {} }) {
         }
         if (wt.lateMin > 0) {
           stop.lateMin = wt.lateMin;
-          if (failInfo) failInfo.reason = `预计晚到 ${wt.lateMin} 分钟（宽容 ${c.timeWindowMin} 分钟）`;
+          if (failInfo) {
+            failInfo.reason = `预计晚到 ${wt.lateMin} 分钟（宽容 ${c.timeWindowMin} 分钟）`;
+            failInfo.code = 'late';
+            failInfo.need = wt.lateMin;
+          }
           return null;
         }
         pickupAt.set(ev.gIdx, elapsed);
@@ -269,18 +274,30 @@ export function planCombos({ trip, orders, getLeg, settings, options = {} }) {
     stops.push({ type: 'end', idx: -1, legKm: round2(endLeg.distanceKm), legMin: Math.round(endLeg.durationMin), etaMin: Math.round(elapsed) });
 
     if (elapsed > latestOffset) {
-      if (failInfo) failInfo.reason = `超过最晚到达时间 ${c.latestArrival}`;
+      if (failInfo) {
+        failInfo.reason = `超过最晚到达时间 ${c.latestArrival}`;
+        failInfo.code = 'latestArrival';
+        failInfo.need = Math.ceil(elapsed - latestOffset);
+      }
       return null;
     }
     const totalKm = km;
     const detourKm = Math.max(0, round2(totalKm - baseKm));
     const detourMin = Math.max(0, Math.round(driveMin - baseMin));
     if (detourKm > c.maxDetourKm) {
-      if (failInfo) failInfo.reason = `绕路 ${detourKm}km 超过上限 ${c.maxDetourKm}km`;
+      if (failInfo) {
+        failInfo.reason = `绕路 ${detourKm}km 超过上限 ${c.maxDetourKm}km`;
+        failInfo.code = 'detour';
+        failInfo.need = detourKm;
+      }
       return null;
     }
     if (c.maxTotalKm > 0 && totalKm > c.maxTotalKm) {
-      if (failInfo) failInfo.reason = `总里程 ${round2(totalKm)}km 超过上限 ${c.maxTotalKm}km`;
+      if (failInfo) {
+        failInfo.reason = `总里程 ${round2(totalKm)}km 超过上限 ${c.maxTotalKm}km`;
+        failInfo.code = 'totalKm';
+        failInfo.need = round2(totalKm);
+      }
       return null;
     }
 
@@ -344,7 +361,7 @@ export function planCombos({ trip, orders, getLeg, settings, options = {} }) {
       fail,
     );
     if (!single) {
-      result.excluded.push({ idx: cd.gIdx, reason: fail.reason || '不满足约束' });
+      result.excluded.push({ idx: cd.gIdx, reason: fail.reason || '不满足约束', code: fail.code, need: fail.need });
       cd.dead = true;
     } else {
       cd.single = single;
@@ -352,7 +369,66 @@ export function planCombos({ trip, orders, getLeg, settings, options = {} }) {
   }
   const alive = viable.filter((cd) => !cd.dead);
   result.stats.feasible = alive.length;
-  if (!alive.length) return result;
+
+  // 辅助：根据排除记录生成放宽建议
+  function buildExcludeSuggestions() {
+    const out = [];
+    const byCode = (code) => result.excluded.filter((e) => e.code === code);
+    const detours = byCode('detour').map((e) => e.need).filter(Number.isFinite);
+    if (detours.length) {
+      const minD = Math.min(...detours);
+      const target = Math.ceil(minD);
+      out.push({
+        key: 'maxDetourKm',
+        value: target,
+        label: `最大绕路放宽到 ${target}km（当前 ${c.maxDetourKm}km，差 +${round2(minD - c.maxDetourKm)}km）`,
+      });
+    }
+    const kms = byCode('totalKm').map((e) => e.need).filter(Number.isFinite);
+    if (kms.length) {
+      const minK = Math.min(...kms);
+      const target = Math.ceil(minK);
+      out.push({
+        key: 'maxTotalKm',
+        value: target,
+        label: `最大总里程放宽到 ${target}km（当前 ${c.maxTotalKm}km）`,
+      });
+    }
+    const arrivals = byCode('latestArrival').map((e) => e.need).filter(Number.isFinite);
+    if (arrivals.length && latestMin !== null) {
+      const minOver = Math.min(...arrivals);
+      const newMin = (latestMin + minOver) % 1440;
+      const hhmm = `${String(Math.floor(newMin / 60)).padStart(2, '0')}:${String(newMin % 60).padStart(2, '0')}`;
+      out.push({
+        key: 'latestArrival',
+        value: hhmm,
+        label: `最晚到达放宽 ${minOver} 分钟到 ${hhmm}`,
+      });
+    }
+    const lates = byCode('late').map((e) => e.need).filter(Number.isFinite);
+    if (lates.length) {
+      const minLate = Math.min(...lates);
+      const target = Math.ceil(minLate / 5) * 5;
+      out.push({
+        key: 'timeWindowMin',
+        value: target,
+        label: `时间窗宽容放宽到 ${target} 分钟（当前 ${c.timeWindowMin} 分钟）`,
+      });
+    }
+    if (byCode('avoidDriverToll').length) {
+      out.push({
+        key: 'avoidDriverToll',
+        value: false,
+        label: `关闭「不接车主出高速费」（有 ${byCode('avoidDriverToll').length} 单因此被排除）`,
+      });
+    }
+    return out;
+  }
+
+  if (!alive.length) {
+    result.suggestions = buildExcludeSuggestions();
+    return result;
+  }
 
   // 「独享」单独占整趟：不能和其他单拼，只作为单跑方案参与；组合只在「愿拼/未指定」单里找
   const lockedAll = orders.map((o, i) => (o.locked || o.status === 'locked' ? i : -1)).filter((i) => i >= 0);
@@ -508,7 +584,21 @@ export function planCombos({ trip, orders, getLeg, settings, options = {} }) {
   }
 
   // 最终过滤（最少总利润）并按目标函数排序；有锁定基准时附加「多接这一单值不值」增量分析
-  const plans = [...plansMap.values()].filter((p) => p.netFull >= c.minProfit);
+  const allCandidatePlans = [...plansMap.values()];
+  const plans = allCandidatePlans.filter((p) => p.netFull >= c.minProfit);
+  if (!plans.length) {
+    if (allCandidatePlans.length && c.minProfit > 0) {
+      const bestNet = Math.max(...allCandidatePlans.map((p) => p.netFull));
+      const gap = round2(c.minProfit - bestNet);
+      const target = Math.max(0, Math.floor(bestNet));
+      result.suggestions.push({
+        key: 'minProfit',
+        value: target,
+        label: `距离最低利润还差 ¥${gap}，将「最少总利润」调为 ¥${target} 即可有解（最高 ¥${round2(bestNet)}）`,
+      });
+    }
+    for (const s of buildExcludeSuggestions()) result.suggestions.push(s);
+  }
   if (lockedBasePlan) {
     for (const p of plans) {
       const addedIdxs = p.orderIdxs.filter((g) => !lockedSet.has(g));
