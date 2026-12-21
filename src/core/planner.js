@@ -111,6 +111,7 @@ export function planCombos({ trip, orders, getLeg, settings, options = {} }) {
 
   const costPerKm = num(settings.costPerKm, 0);
   const conservativeReturn = !!options.conservativeReturn;
+  const freeMode = !!options.freeMode || trip?.mode === 'free';
   const maxResults = options.maxResults ?? 8;
   const tripStart = toMinOfDay(trip?.departTime);
   const tripDay = trip?.departDay || 'today';
@@ -124,7 +125,7 @@ export function planCombos({ trip, orders, getLeg, settings, options = {} }) {
   }
   const maxOrders = c.maxOrders > 0 ? c.maxOrders : Infinity;
 
-  const baseLeg = getLeg(0, 1);
+  const baseLeg = freeMode ? { distanceKm: 0, durationMin: 0 } : getLeg(0, 1);
   const baseKm = baseLeg.distanceKm;
   const baseMin = baseLeg.durationMin;
 
@@ -267,24 +268,43 @@ export function planCombos({ trip, orders, getLeg, settings, options = {} }) {
       cur = target;
     }
 
-    const endLeg = getLeg(cur, 1);
-    km += endLeg.distanceKm;
-    driveMin += endLeg.durationMin;
-    elapsed += endLeg.durationMin;
-    stops.push({ type: 'end', idx: -1, legKm: round2(endLeg.distanceKm), legMin: Math.round(endLeg.durationMin), etaMin: Math.round(elapsed) });
+    let returnLeg = { distanceKm: 0, durationMin: 0 };
+    if (freeMode) {
+      // 出门挣钱（无固定终点）：以最后一个下车点为结束；勾选空返时算从最后下车点返回出发地/家
+      if (conservativeReturn) {
+        returnLeg = getLeg(cur, 0);
+      }
+      stops.push({
+        type: 'end',
+        idx: -1,
+        legKm: round2(returnLeg.distanceKm),
+        legMin: Math.round(returnLeg.durationMin),
+        etaMin: Math.round(elapsed + returnLeg.durationMin),
+      });
+    } else {
+      const endLeg = getLeg(cur, 1);
+      km += endLeg.distanceKm;
+      driveMin += endLeg.durationMin;
+      elapsed += endLeg.durationMin;
+      stops.push({ type: 'end', idx: -1, legKm: round2(endLeg.distanceKm), legMin: Math.round(endLeg.durationMin), etaMin: Math.round(elapsed) });
+      if (conservativeReturn) {
+        returnLeg = { distanceKm: baseKm, durationMin: baseMin };
+      }
+    }
 
-    if (elapsed > latestOffset) {
+    const totalCheckTime = elapsed + (freeMode ? returnLeg.durationMin : 0);
+    if (totalCheckTime > latestOffset) {
       if (failInfo) {
         failInfo.reason = `超过最晚到达时间 ${c.latestArrival}`;
         failInfo.code = 'latestArrival';
-        failInfo.need = Math.ceil(elapsed - latestOffset);
+        failInfo.need = Math.ceil(totalCheckTime - latestOffset);
       }
       return null;
     }
     const totalKm = km;
-    const detourKm = Math.max(0, round2(totalKm - baseKm));
-    const detourMin = Math.max(0, Math.round(driveMin - baseMin));
-    if (detourKm > c.maxDetourKm) {
+    const detourKm = freeMode ? 0 : Math.max(0, round2(totalKm - baseKm));
+    const detourMin = freeMode ? 0 : Math.max(0, Math.round(driveMin - baseMin));
+    if (!freeMode && detourKm > c.maxDetourKm) {
       if (failInfo) {
         failInfo.reason = `绕路 ${detourKm}km 超过上限 ${c.maxDetourKm}km`;
         failInfo.code = 'detour';
@@ -292,11 +312,15 @@ export function planCombos({ trip, orders, getLeg, settings, options = {} }) {
       }
       return null;
     }
-    if (c.maxTotalKm > 0 && totalKm > c.maxTotalKm) {
+    const returnKm = conservativeReturn ? round2(returnLeg.distanceKm) : 0;
+    const returnMin = conservativeReturn ? Math.round(returnLeg.durationMin) : 0;
+    const returnCost = conservativeReturn ? round2(returnLeg.distanceKm * costPerKm) : 0;
+    const effectiveKm = round2(totalKm + returnKm);
+    if (c.maxTotalKm > 0 && effectiveKm > c.maxTotalKm) {
       if (failInfo) {
-        failInfo.reason = `总里程 ${round2(totalKm)}km 超过上限 ${c.maxTotalKm}km`;
+        failInfo.reason = `总里程 ${effectiveKm}km 超过上限 ${c.maxTotalKm}km`;
         failInfo.code = 'totalKm';
-        failInfo.need = round2(totalKm);
+        failInfo.need = effectiveKm;
       }
       return null;
     }
@@ -304,13 +328,9 @@ export function planCombos({ trip, orders, getLeg, settings, options = {} }) {
     const orderIdxs = [...counts.keys()].sort((a, b) => a - b);
     const elecFull = round2(totalKm * costPerKm);
     const elecInc = round2(detourKm * costPerKm);
-    const returnKm = conservativeReturn ? round2(baseKm) : 0;
-    const returnMin = conservativeReturn ? Math.round(baseMin) : 0;
-    const returnCost = conservativeReturn ? round2(baseKm * costPerKm) : 0;
-    const effectiveKm = round2(totalKm + returnKm);
     const effectiveTimeMin = Math.round(elapsed + returnMin);
     const netFull = round2(priceSum - feeSum - hwSum - elecFull - returnCost);
-    const netIncremental = round2(priceSum - feeSum - hwSum - elecInc - returnCost);
+    const netIncremental = freeMode ? netFull : round2(priceSum - feeSum - hwSum - elecInc - returnCost);
     const hours = Math.max(effectiveTimeMin, 1) / 60;
     const hourly = totalKm <= 0 ? 0 : round2(netFull / hours);
     const perKm = effectiveKm > 0 ? round2(netFull / effectiveKm) : 0;

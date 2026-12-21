@@ -23,10 +23,22 @@ function defaultSleep(ms) {
  * @param {string} key 高德 Web 服务 Key
  * @param {{ fetchImpl?: Function, sleepImpl?: Function, minIntervalMs?: number, retries?: number }} [deps] 便于测试注入
  */
-export function createAmapRouter(key, { fetchImpl, sleepImpl, minIntervalMs = DEFAULT_MIN_INTERVAL_MS, retries = 4 } = {}) {
-  const doFetch = fetchImpl || ((url) => fetch(url));
+export function createAmapRouter(key, { fetchImpl, sleepImpl, minIntervalMs = DEFAULT_MIN_INTERVAL_MS, retries = 4, proxyBaseUrl = '', proxyToken = '' } = {}) {
+  const useProxy = Boolean(proxyBaseUrl && proxyToken);
+  const apiBase = useProxy ? String(proxyBaseUrl).replace(/\/+$/, '') : BASE;
+  const doFetch =
+    fetchImpl ||
+    ((url) =>
+      useProxy
+        ? fetch(url, { headers: { Authorization: `Bearer ${proxyToken}` } })
+        : fetch(url));
   const sleep = sleepImpl || defaultSleep;
-  if (!key) throw new Error('缺少高德 Key');
+  if (!key && !useProxy) throw new Error('缺少高德 Key');
+
+  function buildUrl(path, query) {
+    const qs = useProxy ? query : `key=${encodeURIComponent(key)}&${query}`;
+    return `${apiBase}${path}?${qs}`;
+  }
 
   // 全局串行队列：同一时刻只有一个请求在飞，两个请求开始时间至少间隔 minIntervalMs
   let chain = Promise.resolve();
@@ -85,7 +97,7 @@ export function createAmapRouter(key, { fetchImpl, sleepImpl, minIntervalMs = DE
     async geocode(text) {
       const raw = cleanAddressText(text);
       if (!raw) return null;
-      const url = `${BASE}/v3/geocode/geo?key=${encodeURIComponent(key)}&address=${encodeURIComponent(raw)}`;
+      const url = buildUrl('/v3/geocode/geo', `address=${encodeURIComponent(raw)}`);
       const data = await getJson(url);
       if (data.status !== '1') throw new Error(bizError(`高德未识别该地址：${raw}`, data));
       const g = Array.isArray(data.geocodes) && data.geocodes.length ? data.geocodes[0] : null;
@@ -98,9 +110,10 @@ export function createAmapRouter(key, { fetchImpl, sleepImpl, minIntervalMs = DE
     async route(a, b) {
       // 同一地点（如订单上车点就是行程起点）：不调接口，直接 0 公里
       if (haversineKm(a, b) < 0.05) return { distanceKm: 0, durationMin: 0, source: 'amap' };
-      const url =
-        `${BASE}/v3/direction/driving?key=${encodeURIComponent(key)}` +
-        `&origin=${a.lng},${a.lat}&destination=${b.lng},${b.lat}&extensions=base`;
+      const url = buildUrl(
+        '/v3/direction/driving',
+        `origin=${a.lng},${a.lat}&destination=${b.lng},${b.lat}&extensions=base`,
+      );
       const data = await getJson(url);
       if (data.status !== '1') throw new Error(bizError('高德路线规划失败', data));
       const p = data.route?.paths?.[0];
@@ -124,9 +137,10 @@ export function createAmapRouter(key, { fetchImpl, sleepImpl, minIntervalMs = DE
       for (let start = 0; start < origins.length; start += CHUNK) {
         const chunk = origins.slice(start, start + CHUNK);
         const originsParam = chunk.map((o) => `${o.lng},${o.lat}`).join('|');
-        const url =
-          `${BASE}/v3/distance?key=${encodeURIComponent(key)}` +
-          `&origins=${encodeURIComponent(originsParam)}&destination=${dest.lng},${dest.lat}&type=1`;
+        const url = buildUrl(
+          '/v3/distance',
+          `origins=${encodeURIComponent(originsParam)}&destination=${dest.lng},${dest.lat}&type=1`,
+        );
         const data = await getJson(url);
         if (data.status !== '1') throw new Error(bizError('高德距离测量失败', data));
         const results = Array.isArray(data.results) ? data.results : [];

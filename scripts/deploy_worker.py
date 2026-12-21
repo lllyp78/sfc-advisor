@@ -36,6 +36,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--token-file", required=True)
     ap.add_argument("--opencode-key-file", required=True)
+    ap.add_argument("--amap-key-file", default="")
     ap.add_argument("--passphrase", required=True)
     ap.add_argument("--name", default="sfc-vision-proxy")
     ap.add_argument("--subdomain", default="")
@@ -79,15 +80,21 @@ def main():
             die("注册 workers.dev 子域名失败（可到控制台 Workers & Pages 里手动设置一次）: " + r.text[:300])
     print("workers.dev subdomain:", sub)
 
-    # 3) 上传 Worker 脚本（含绑定：OpenCode key 为 secret_text，口令/会话号为 plain_text）
+    # 3) 上传 Worker 脚本（含绑定：OpenCode/高德 key 为 secret_text，口令/会话号为 plain_text）
+    bindings = [
+        {"type": "secret_text", "name": "OPENCODE_API_KEY", "text": oc_key},
+        {"type": "plain_text", "name": "PASSPHRASE", "text": args.passphrase},
+        {"type": "plain_text", "name": "SESSION_ID", "text": "sfc-advisor-vision"},
+    ]
+    if args.amap_key_file:
+        amap_key = open(args.amap_key_file, encoding="utf-8").read().strip()
+        if amap_key:
+            bindings.append({"type": "secret_text", "name": "AMAP_KEY", "text": amap_key})
+            print("binding AMAP_KEY secret")
     metadata = {
         "main_module": "worker.js",
         "compatibility_date": "2026-06-01",
-        "bindings": [
-            {"type": "secret_text", "name": "OPENCODE_API_KEY", "text": oc_key},
-            {"type": "plain_text", "name": "PASSPHRASE", "text": args.passphrase},
-            {"type": "plain_text", "name": "SESSION_ID", "text": "sfc-advisor-vision"},
-        ],
+        "bindings": bindings,
     }
     files = {
         "metadata": (None, json.dumps(metadata), "application/json"),

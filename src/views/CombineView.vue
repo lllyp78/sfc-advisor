@@ -10,7 +10,7 @@ const combineCache = {
 
 <script setup>
 import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue';
-import { state, solveCombos, toggleOrderLock, addRecordsFromCombo, isOrderRecorded } from '../store.js';
+import { state, solveCombos, toggleOrderLock, removeOrder, addRecordsFromCombo, isOrderRecorded } from '../store.js';
 import { PLATFORM_MAP } from '../core/defaults.js';
 import { OBJECTIVES } from '../core/planner.js';
 import { yuan, fmtMin, addMinToClock, VERDICT_META } from '../format.js';
@@ -21,7 +21,7 @@ const selected = ref([]);
 const constraintsOpen = ref(false);
 const computing = ref(false);
 const hasRun = ref(false);
-const expandedPlans = ref(new Set([0]));
+const expandedPlans = ref(new Set());
 const toast = ref('');
 let toastTimer = null;
 const progress = ref({ phase: '', done: 0, total: 0 });
@@ -36,8 +36,11 @@ const selectedOrders = computed(() =>
 const unselectedCount = computed(() =>
   state.orders.filter((o) => !selected.value.includes(o.id)).length,
 );
-const tripReady = computed(
-  () => String(state.trip.originText || '').trim() && String(state.trip.destText || '').trim(),
+const isFreeMode = computed(() => state.trip.mode === 'free');
+const tripReady = computed(() =>
+  isFreeMode.value
+    ? Boolean(String(state.trip.originText || '').trim())
+    : Boolean(String(state.trip.originText || '').trim() && String(state.trip.destText || '').trim()),
 );
 const objectiveLabel = computed(
   () => OBJECTIVES.find((o) => o.key === state.settings.objective)?.label || '净赚优先',
@@ -78,6 +81,7 @@ const solveSignature = computed(() =>
     JSON.stringify(state.settings.platforms),
     state.orders.map((o) => `${o.id}:${o.status || 'candidate'}:${o.price}:${o.departDay || 'today'}:${o.departTime || ''}`).join(','),
     state.ui.conservativeReturn,
+    state.trip.mode,
     state.trip.originText,
     state.trip.destText,
     state.trip.departTime,
@@ -200,6 +204,32 @@ function recordCombo(item) {
   }
 }
 
+function markOrderGone(orderId) {
+  if (!orderId) return;
+  removeOrder(orderId);
+  selected.value = selected.value.filter((id) => id !== orderId);
+  flash('已剔除被抢走的订单，正在重新推荐下一套方案…');
+  if (selected.value.length && tripReady.value) {
+    setTimeout(() => run(), 80);
+  }
+}
+
+function whyRecommend(combo) {
+  const lines = [];
+  if (isFreeMode.value) {
+    lines.push(`出门挣钱模式：共跑 ${yuan(combo.totalKm, 1)}km，每小时约赚 ¥${yuan(combo.hourly, 1)}`);
+  } else if (combo.detourKm <= 1) {
+    lines.push('几乎零绕路，完全顺路');
+  } else {
+    lines.push(`只多绕路 ${yuan(combo.detourKm, 1)} 公里（约 ${fmtMin(combo.detourMin)}）`);
+  }
+  if (combo.waitMin === 0) lines.push('接人时间顺畅，基本不用干等');
+  else if (combo.waitMin <= 20) lines.push(`中途等待仅 ${combo.waitMin} 分钟`);
+  if (combo.returnCost > 0) lines.push(`已把空车返程（+${yuan(combo.returnKm, 1)}km / ¥${yuan(combo.returnCost)}）算进成本`);
+  if (combo.tollRisk) lines.push('⚠️ 含车主出高速费但未填金额的订单，实际净赚会少一笔高速费');
+  return lines;
+}
+
 function toggleLock(id) {
   toggleOrderLock(id);
   if (!selected.value.includes(id) && selected.value.length < MAX_SELECT) {
@@ -267,7 +297,7 @@ async function run() {
       stats: res.stats,
       snap,
     };
-    expandedPlans.value = new Set([0]);
+    expandedPlans.value = new Set();
     if (!res.plans.length && !(res.warnings && res.warnings.length) && !(res.suggestions && res.suggestions.length)) {
       error.value = '没有满足约束的组合：放宽接单数 / 利润 / 里程 / 最晚到达 / 绕路，或减少勾选';
     }
@@ -304,7 +334,7 @@ const otherCount = computed(() => {
       <div class="route-line">
         <span class="nowrap" style="max-width: 44%">{{ state.trip.originText }}</span>
         <span class="arrow">→</span>
-        <span class="nowrap" style="max-width: 44%">{{ state.trip.destText }}</span>
+        <span class="nowrap" style="max-width: 44%">{{ isFreeMode ? '不限终点（出门挣钱）' : state.trip.destText }}</span>
       </div>
       <div class="hint">
         {{ state.trip.departTime ? `计划 ${state.trip.departTime} 出发` : '未填出发时间（时间窗不校验）' }}
@@ -496,21 +526,79 @@ const otherCount = computed(() => {
       <div class="row-between">
         <div class="row">
           <span class="pill" :class="item.combo.verdict">
-            {{ ri === 0 ? '🏆 最优' : `#${ri + 1}` }} · {{ VERDICT_META[item.combo.verdict].label }}
+            {{ ri === 0 ? '🏆 推荐方案' : `#${ri + 1}` }} · {{ VERDICT_META[item.combo.verdict].label }}
           </span>
         </div>
         <div class="row" style="gap: 6px">
           <span class="tiny muted">{{ item.combo.ordersCount }} 单 · 共 {{ item.combo.pax }} 位乘客</span>
-          <button v-if="ri > 0" class="btn sm ghost" @click="togglePlanExpand(ri)">
-            {{ expandedPlans.has(ri) ? '收起 ▲' : '详情 ▼' }}
+          <button class="btn sm ghost" @click="togglePlanExpand(ri)">
+            {{ expandedPlans.has(ri) ? '收起明细 ▲' : '明细与路线 ▼' }}
           </button>
         </div>
       </div>
 
-      <div class="row-wrap">
-        <span v-for="idx in item.combo.orderIdxs" :key="idx" class="pill plain">
-          <template v-if="item.orders[idx].status === 'locked'">🔒</template>{{ idx + 1 }}. {{ item.orders[idx].originText }}→{{ item.orders[idx].destText }}<template v-if="item.orders[idx].seatType === 'exclusive'">（独享）</template> ¥{{ yuan(item.orders[idx].price) }}
-        </span>
+      <!-- 第一名：中老年友好的大字人话收益区 + 白话推荐理由 -->
+      <template v-if="ri === 0">
+        <div class="hero-profit">
+          <div class="hero-label">预计扣掉电费/服务费后能赚</div>
+          <div class="hero-amount" :class="{ neg: item.combo.netFull < 0 }">¥{{ yuan(item.combo.netFull) }}</div>
+          <div class="hint">
+            共跑 {{ yuan(item.combo.totalKm, 1) }} 公里 · 用时 {{ fmtMin(item.combo.totalTimeMin) }}
+          </div>
+          <div class="hero-sub">
+            <div class="metric">
+              <div class="v">¥{{ yuan(item.combo.hourly, 1) }}/时</div>
+              <div class="l">每小时赚</div>
+            </div>
+            <div class="metric">
+              <div class="v">{{ etaText(item.combo.totalTimeMin) }}</div>
+              <div class="l">{{ isFreeMode ? '预计结束' : '预计到达' }}</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="why-list">
+          <div v-for="(line, li) in whyRecommend(item.combo)" :key="li">✓ {{ line }}</div>
+        </div>
+      </template>
+
+      <!-- 包含的订单清单（每单支持「✓ 已接到」锁定 和 「✕ 被抢走了」一键替补） -->
+      <div class="col" style="gap: 6px">
+        <div
+          v-for="idx in item.combo.orderIdxs"
+          :key="idx"
+          class="row-between"
+          style="gap: 6px; padding: 8px 10px; border-radius: 10px; background: var(--card-2)"
+        >
+          <div class="col grow" style="gap: 2px; min-width: 0">
+            <div style="font-size: 13.5px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">
+              <template v-if="item.orders[idx].status === 'locked'">🔒</template>
+              {{ idx + 1 }}. {{ item.orders[idx].originText }} → {{ item.orders[idx].destText }}
+            </div>
+            <div class="tiny muted">
+              ¥{{ yuan(item.orders[idx].price) }} · {{ item.orders[idx].passengers }}人
+              <template v-if="item.orders[idx].departTime"> · {{ item.orders[idx].departTime }}</template>
+              <template v-if="item.orders[idx].seatType === 'exclusive'"> · 独享</template>
+            </div>
+          </div>
+          <div class="row" style="gap: 4px">
+            <button
+              class="btn sm"
+              :class="item.orders[idx].status === 'locked' ? 'primary' : 'soft'"
+              @click="toggleLock(item.orders[idx].id)"
+            >
+              {{ item.orders[idx].status === 'locked' ? '已接到' : '✓ 接了' }}
+            </button>
+            <button
+              class="btn sm ghost"
+              style="color: var(--bad)"
+              title="这单被别人抢走了，剔除并立刻推荐下一套"
+              @click="markOrderGone(item.orders[idx].id)"
+            >
+              被抢了
+            </button>
+          </div>
+        </div>
       </div>
 
       <!-- 有锁定已接单时：展示「多接这一单值不值」增量分析 -->
@@ -528,7 +616,7 @@ const otherCount = computed(() => {
         ⚠️ 方案包含「不出高速费」且未填金额的订单，实际利润会更低（可在设置页填默认高速费估算）。
       </div>
 
-      <div class="metrics">
+      <div v-if="ri > 0" class="metrics">
         <div class="metric" :class="item.combo.netFull >= 0 ? 'accent' : 'neg'">
           <div class="v">¥{{ yuan(item.combo.netFull) }}</div>
           <div class="l">合计净赚（全程）</div>
@@ -543,7 +631,7 @@ const otherCount = computed(() => {
         </div>
       </div>
 
-      <template v-if="ri === 0 || expandedPlans.has(ri)">
+      <template v-if="expandedPlans.has(ri)">
         <div class="breakdown">
           顺路净赚（增量）¥{{ yuan(item.combo.netIncremental) }} · 总里程 {{ yuan(item.combo.totalKm, 1) }}km · 总用时 {{ fmtMin(item.combo.totalTimeMin) }}<template v-if="item.combo.waitMin">（含等待 {{ item.combo.waitMin }} 分）</template><template v-if="item.combo.returnKm">（含返程 +{{ yuan(item.combo.returnKm, 1) }}km / +{{ fmtMin(item.combo.returnMin) }}）</template> · 每公里 ¥{{ yuan(item.combo.perKm, 2) }}<br />
           车费 {{ yuan(item.combo.priceSum) }} − 服务费 {{ yuan(item.combo.feeSum) }} − 电费 {{ yuan(item.combo.elecFull) }}<template v-if="item.combo.hwSelf"> − 高速自付 {{ yuan(item.combo.hwSelf) }}</template><template v-if="item.combo.returnCost"> − 返程空驶 {{ yuan(item.combo.returnCost) }}</template> = {{ yuan(item.combo.netFull) }}

@@ -34,6 +34,10 @@
 11. 部署：仓库 `lllyp78/sfc-advisor` 的 main 分支 → GitHub Actions 自动发布到 Pages。提交前确认没有把高德 key、视觉 API key、测试数据写进仓库文件（key 只在用户浏览器 localStorage）。
 
 ## 最近更新记录
+- 2026-12-21 v0.3.0：「顺风车参谋 2.0」普通司机友好改造全 3 步落地——
+  ① 开箱即用 + 大字瘦身：`cloudflare/worker.js` 新增 `/amap/v3/...` 高德中转路由（`scripts/deploy_worker.py` 支持 `--amap-key-file` 绑定 `AMAP_KEY`），`amap.js`/`routing.js` 支持 Worker 托管高德；`importUrl.js` 新增 `#setup=` 一键配置链接（发给家人点开即自动配好）；默认开启「大字简洁模式」，设置页拆为「常用设置（含油/电车傻瓜算电费、家庭地址）」与默认折叠的「高级参数与接口配置」；
+  ② 人话结果页 + 快速替补：`CombineView` `#1` 方案重构为大字收益区 + 白话推荐理由 + 每单「✓ 接了 / 被抢了」一键锁定或剔除重算，明细与路线图默认折叠；
+  ③ 自由挣钱模式 + 一键回家：`TripCard` 支持「🚗 顺路/回家」与「💰 出门挣钱」双模式切换及「🏠 一键回家」；`planner.js` 与 `store.js` 支持 `freeMode`（无固定终点，开启空返按最后下车点返回出发地算成本与时长）。172 个测试全绿。
 - 2026-12-20 v0.2.7：第四阶段（路线图 + 组合记账 + 实测校准）全落地——
   ① `RouteMap.vue`：离线零依赖 SVG 路线示意图（蓝虚线原计划、绿实线拼单顺序、编号标注起终与各单上下车点）；
   ② 组合方案一键记账与防重复：`store.js` 新增 `addRecordsFromCombo`（共享电费/高速费/里程/时长均摊、各单分平台记收入）与 `isOrderRecorded`（单笔与组合均防重复记账）；

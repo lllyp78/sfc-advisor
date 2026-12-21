@@ -500,4 +500,20 @@ describe('planCombos：Phase 1 & 2（锁定已接单 / 增量收益 / 跨日期 
     expect(r4.plans.length).toBe(0);
     expect(r4.suggestions.some((s) => s.key === 'avoidDriverToll' && s.value === false)).toBe(true);
   });
+
+  it('freeMode（出门挣钱）：不限固定终点，开启空返时按最后下车点返回出发地扣成本与时长', () => {
+    // S=(0,0)；订单从 (10,0) 到 (60,0)，单程 60km/60分，返回 (0,0) 再 +60km/+60分
+    const O = { px: 10, py: 0, dx: 60, dy: 0, price: 80 };
+    const w = makeWorld([O], { maxDetourKm: 5 });
+    const rOneWay = planCombos({ trip: { departTime: '', mode: 'free' }, orders: w.orders, getLeg: w.getLeg, settings: w.settings, options: { freeMode: true } });
+    expect(rOneWay.plans.length).toBe(1);
+    expect(rOneWay.plans[0].totalKm).toBeCloseTo(60, 1);
+    expect(rOneWay.plans[0].returnKm).toBe(0);
+
+    const rRet = planCombos({ trip: { departTime: '', mode: 'free' }, orders: w.orders, getLeg: w.getLeg, settings: w.settings, options: { freeMode: true, conservativeReturn: true } });
+    expect(rRet.plans.length).toBe(1);
+    expect(rRet.plans[0].returnKm).toBeCloseTo(60, 1);
+    expect(rRet.plans[0].totalKm).toBeCloseTo(120, 1);
+    expect(rRet.plans[0].totalTimeMin).toBe(120);
+  });
 });

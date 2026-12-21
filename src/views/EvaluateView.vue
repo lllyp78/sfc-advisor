@@ -46,8 +46,10 @@ const sortedOrders = computed(() => {
   return [...state.orders].sort((a, b) => score(b) - score(a));
 });
 
-const tripReady = computed(
-  () => String(state.trip.originText || '').trim() && String(state.trip.destText || '').trim(),
+const tripReady = computed(() =>
+  state.trip.mode === 'free'
+    ? Boolean(String(state.trip.originText || '').trim())
+    : Boolean(String(state.trip.originText || '').trim() && String(state.trip.destText || '').trim()),
 );
 
 const batchCheckedCount = computed(() => batchItems.value.filter((x) => x.checked).length);

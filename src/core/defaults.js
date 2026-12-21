@@ -51,6 +51,12 @@ export const DEFAULT_SETTINGS = {
   objective: 'net', // 目标函数：net 净赚优先 / hourly 时薪优先 / perKm 每公里优先
   avoidDriverToll: false, // 不接需要车主承担（含平摊）高速费的单
   amapKey: '',
+  useWorkerAmap: false, // 开启后走 Worker 托管的高德接口，手机免填高德 key
+  largeText: true, // 中老年友好大字简洁模式
+  homeAddress: '', // 家庭地址（一键接单回家）
+  vehicleType: 'ev', // ev 电车 / gas 油车 / hybrid 混动
+  chargeCost: 50, // 充满一次电 / 加满一次油费用（元）
+  chargeRangeKm: 400, // 满电 / 满油大概能跑多少公里
   vision: { endpoint: '', apiKey: '', model: '' },
 };
 

@@ -5,7 +5,7 @@ import { createRouter } from './core/routing.js';
 import { estimateDurationMin } from './core/geo.js';
 import { evaluateOrder, platformFee, round2 } from './core/pricing.js';
 import { planCombos } from './core/planner.js';
-import { extractImportText } from './core/importUrl.js';
+import { extractImportText, extractSetupHash, cleanSetupHash } from './core/importUrl.js';
 
 const STORAGE_KEY = 'sfc-advisor-v1';
 const hasStorage = typeof localStorage !== 'undefined';
@@ -91,6 +91,7 @@ const savedUi = saved && typeof saved.ui === 'object' && saved.ui ? saved.ui : {
 export const state = reactive({
   settings: mergeSettings(saved?.settings),
   trip: {
+    mode: 'route', // 'route' 顺路/回家（有固定终点） / 'free' 出门挣钱（不限终点）
     originText: '',
     destText: '',
     origin: null,
@@ -114,7 +115,27 @@ export const state = reactive({
 // 给「安卓系统分享目标（Web Share Target）」「iPhone 快捷指令」「安卓自动化工具」共用：
 // 用户从平台 App 分享/复制出来的文字，经地址栏带进来，自动解析并打开录入表单。
 export const pendingImport = { text: '' };
+export const pendingSetup = { msg: '' };
 if (typeof location !== 'undefined') {
+  const setup = extractSetupHash(location.hash);
+  if (setup) {
+    if (setup.v && typeof setup.v === 'object') {
+      state.settings.vision = {
+        endpoint: String(setup.v.endpoint || state.settings.vision.endpoint || ''),
+        apiKey: String(setup.v.apiKey || state.settings.vision.apiKey || ''),
+        model: String(setup.v.model || state.settings.vision.model || ''),
+      };
+    }
+    if (typeof setup.useWorkerAmap === 'boolean') state.settings.useWorkerAmap = setup.useWorkerAmap;
+    if (typeof setup.amapKey === 'string' && setup.amapKey) state.settings.amapKey = setup.amapKey;
+    if (typeof setup.homeAddress === 'string' && setup.homeAddress) state.settings.homeAddress = setup.homeAddress;
+    if (Number.isFinite(Number(setup.costPerKm)) && Number(setup.costPerKm) >= 0) state.settings.costPerKm = Number(setup.costPerKm);
+    if (Number.isFinite(Number(setup.minHourly)) && Number(setup.minHourly) >= 0) state.settings.minHourly = Number(setup.minHourly);
+    if (typeof setup.defaultPlatform === 'string' && setup.defaultPlatform) state.settings.defaultPlatform = setup.defaultPlatform;
+    if (typeof setup.largeText === 'boolean') state.settings.largeText = setup.largeText;
+    pendingSetup.msg = '✅ 专属配置已自动写入手机，现在可以直接上传订单截图使用了！';
+    cleanSetupHash();
+  }
   const imported = extractImportText(location.search);
   if (imported) {
     pendingImport.text = imported;
@@ -127,6 +148,12 @@ export function consumePendingImport() {
   const t = pendingImport.text;
   pendingImport.text = '';
   return t;
+}
+
+export function consumeSetupNotice() {
+  const m = pendingSetup.msg;
+  pendingSetup.msg = '';
+  return m;
 }
 
 // ---------- 持久化 ----------
@@ -156,7 +183,7 @@ let routerCache = null;
 let routerKey = '';
 export function getRouter() {
   const s = state.settings;
-  const key = [s.amapKey, s.routeFactor].join('|');
+  const key = [s.amapKey, s.useWorkerAmap, s.vision?.endpoint, s.vision?.apiKey, s.routeFactor].join('|');
   if (!routerCache || routerKey !== key) {
     routerCache = createRouter(s);
     routerKey = key;
@@ -200,26 +227,43 @@ export async function evaluateOrderItem(order) {
   order.evaluating = true;
   order.error = '';
   try {
+    const isFree = state.trip.mode === 'free';
     // 行程还没填好：先不算，等行程填好后统一重算
-    if (!String(state.trip.originText || '').trim() || !String(state.trip.destText || '').trim()) {
+    if (!String(state.trip.originText || '').trim() || (!isFree && !String(state.trip.destText || '').trim())) {
       order.evaluation = null;
       return;
     }
     const tO = await ensureResolved(state.trip, 'originText', 'origin');
     if (!tO.ok) throw new Error('行程起点：' + tO.error);
-    const tD = await ensureResolved(state.trip, 'destText', 'dest');
-    if (!tD.ok) throw new Error('行程终点：' + tD.error);
+    if (!isFree) {
+      const tD = await ensureResolved(state.trip, 'destText', 'dest');
+      if (!tD.ok) throw new Error('行程终点：' + tD.error);
+    }
     const oO = await ensureResolved(order, 'originText', 'origin');
     if (!oO.ok) throw new Error('订单起点：' + oO.error);
     const oD = await ensureResolved(order, 'destText', 'dest');
     if (!oD.ok) throw new Error('订单终点：' + oD.error);
     const router = getRouter();
-    let [base, pickup, ride, dropoff] = await Promise.all([
-      router.route(state.trip.origin, state.trip.dest),
-      router.route(state.trip.origin, order.origin),
-      router.route(order.origin, order.dest),
-      router.route(order.dest, state.trip.dest),
-    ]);
+    let base;
+    let pickup;
+    let ride;
+    let dropoff;
+    if (isFree) {
+      [pickup, ride] = await Promise.all([
+        router.route(state.trip.origin, order.origin),
+        router.route(order.origin, order.dest),
+      ]);
+      // 自由挣钱模式：无固定终点，基准里程按单程估算（供空返口径扣返程电费与时长），不计绕路
+      base = { distanceKm: ride.distanceKm + pickup.distanceKm, durationMin: ride.durationMin + pickup.durationMin, source: ride.source };
+      dropoff = { distanceKm: 0, durationMin: 0, source: ride.source };
+    } else {
+      [base, pickup, ride, dropoff] = await Promise.all([
+        router.route(state.trip.origin, state.trip.dest),
+        router.route(state.trip.origin, order.origin),
+        router.route(order.origin, order.dest),
+        router.route(order.dest, state.trip.dest),
+      ]);
+    }
     // 估算模式下同城坍缩为 0km 时，用截图里平台给出的接驾/偏离/订单距离做兜底，避免绕路全显示 0km
     if (router.mode === 'estimate') {
       if (pickup.distanceKm === 0 && Number(order.pickupKm) > 0) {
@@ -372,10 +416,13 @@ export function evaluateAll() {
  * @returns {Promise<{plans: Array, excluded: Array<{idx:number, reason:string}>, stats: object}>}
  */
 export async function solveCombos(selectedOrders, onProgress) {
+  const isFree = state.trip.mode === 'free';
   const tO = await ensureResolved(state.trip, 'originText', 'origin');
   if (!tO.ok) throw new Error('行程起点：' + tO.error);
-  const tD = await ensureResolved(state.trip, 'destText', 'dest');
-  if (!tD.ok) throw new Error('行程终点：' + tD.error);
+  if (!isFree) {
+    const tD = await ensureResolved(state.trip, 'destText', 'dest');
+    if (!tD.ok) throw new Error('行程终点：' + tD.error);
+  }
 
   // 单笔地址解析失败不阻塞整批：跳过异常单并收集原因
   const validOrders = [];
@@ -419,8 +466,8 @@ export async function solveCombos(selectedOrders, onProgress) {
     locked: o.status === 'locked',
   }));
 
-  // 点表：0=行程起点，1=行程终点，订单 i：上车点 2+2i、下车点 3+2i
-  const pts = [state.trip.origin, state.trip.dest];
+  // 点表：0=行程起点，1=行程终点（自由模式用起点占位），订单 i：上车点 2+2i、下车点 3+2i
+  const pts = [state.trip.origin, isFree ? state.trip.origin : state.trip.dest];
   for (const o of validOrders) pts.push(o.origin, o.dest);
 
   const router = getRouter();
@@ -453,7 +500,7 @@ export async function solveCombos(selectedOrders, onProgress) {
     orders: resolved,
     getLeg,
     settings: state.settings,
-    options: { conservativeReturn: state.ui.conservativeReturn, maxResults: 8 },
+    options: { conservativeReturn: state.ui.conservativeReturn, freeMode: isFree, maxResults: 8 },
   });
   if (onProgress) onProgress({ phase: 'done', done: 1, total: 1 });
   return { ...res, validOrders, skipped };

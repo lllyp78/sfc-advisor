@@ -33,9 +33,29 @@ const CACHE_MAX = 2000;
  * @param {object} settings
  * @param {{ storage?: Storage|null, amapDeps?: object }} [deps] 测试注入用
  */
+export function deriveAmapProxy(settings = {}) {
+  if (!settings?.useWorkerAmap) return null;
+  const ep = String(settings?.vision?.endpoint || '').trim();
+  const token = String(settings?.vision?.apiKey || '').trim();
+  if (!ep || !token) return null;
+  try {
+    const u = new URL(ep);
+    return { proxyBaseUrl: `${u.origin}/amap`, proxyToken: token };
+  } catch {
+    return null;
+  }
+}
+
+export function isAmapEnabled(settings = {}) {
+  return Boolean(settings?.amapKey || deriveAmapProxy(settings));
+}
+
 export function createRouter(settings = {}, { storage, amapDeps } = {}) {
-  const isAmap = !!settings.amapKey;
-  const base = isAmap ? createAmapRouter(settings.amapKey, amapDeps) : createEstimateRouter(settings);
+  const proxy = !settings.amapKey ? deriveAmapProxy(settings) : null;
+  const isAmap = Boolean(settings.amapKey || proxy);
+  const base = isAmap
+    ? createAmapRouter(settings.amapKey || '', { ...(amapDeps || {}), ...(proxy || {}) })
+    : createEstimateRouter(settings);
   const mem = new Map();
   const store = storage !== undefined ? storage : typeof localStorage !== 'undefined' ? localStorage : null;
 

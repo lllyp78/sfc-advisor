@@ -392,3 +392,46 @@ h1, h2, h3, h4 { margin: 0; }
 .rec-card { cursor: pointer; display: flex; flex-direction: column; gap: 6px; }
 .rec-head { display: flex; align-items: center; gap: 8px; }
 .rec-net { font-size: 17px; font-weight: 800; font-variant-numeric: tabular-nums; }
+
+/* ---------- 中老年友好大字模式 ---------- */
+.app.large-text { font-size: 16.5px; }
+.app.large-text .card-title h2 { font-size: 17px; }
+.app.large-text .btn { min-height: 46px; font-size: 15.5px; }
+.app.large-text .btn.primary.block { min-height: 52px; font-size: 17px; font-weight: 800; }
+.app.large-text .btn.sm { min-height: 34px; font-size: 13.5px; }
+.app.large-text .input { min-height: 44px; font-size: 16px; }
+.app.large-text .hint { font-size: 13.5px; }
+.app.large-text .notice { font-size: 14px; }
+.app.large-text .route-line { font-size: 16px; }
+.app.large-text .metric .v { font-size: 19px; }
+.app.large-text .metric .l { font-size: 12.5px; }
+
+/* 推荐首卡大字收益区 */
+.hero-profit {
+  text-align: center;
+  padding: 12px 10px;
+  border-radius: 14px;
+  background: var(--card-2);
+}
+.hero-profit .hero-label { font-size: 13px; color: var(--muted); }
+.hero-profit .hero-amount {
+  font-size: 36px;
+  font-weight: 900;
+  line-height: 1.15;
+  margin: 4px 0 6px;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent);
+}
+.hero-profit .hero-amount.neg { color: var(--bad); }
+.hero-sub { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin-top: 6px; }
+.why-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 13.5px;
+  line-height: 1.45;
+}

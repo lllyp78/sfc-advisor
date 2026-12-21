@@ -39,3 +39,41 @@ export function cleanImportUrl(loc = typeof location !== 'undefined' ? location 
     /* 忽略 */
   }
 }
+
+/**
+ * 编码一键配置链接的 hash（#setup=<base64url>），口令只放在 hash 里，不经过服务端日志。
+ */
+export function encodeSetupHash(payload) {
+  const json = JSON.stringify(payload || {});
+  const bytes = new TextEncoder().encode(json);
+  let bin = '';
+  for (const b of bytes) bin += String.fromCharCode(b);
+  const b64 = btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  return `#setup=${b64}`;
+}
+
+/** 从 location.hash 提取 #setup=... 配置对象；非法返回 null */
+export function extractSetupHash(hash) {
+  const raw = String(hash || '');
+  const m = raw.match(/#setup=([A-Za-z0-9\-_]+)/);
+  if (!m) return null;
+  try {
+    let b64 = m[1].replace(/-/g, '+').replace(/_/g, '/');
+    while (b64.length % 4) b64 += '=';
+    const bin = atob(b64);
+    const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+    const obj = JSON.parse(new TextDecoder().decode(bytes));
+    return obj && typeof obj === 'object' ? obj : null;
+  } catch {
+    return null;
+  }
+}
+
+export function cleanSetupHash(loc = typeof location !== 'undefined' ? location : null, hist = typeof history !== 'undefined' ? history : null) {
+  if (!loc || !hist || !String(loc.hash || '').startsWith('#setup=')) return;
+  try {
+    hist.replaceState(null, '', loc.pathname + (loc.search || ''));
+  } catch {
+    /* 忽略 */
+  }
+}

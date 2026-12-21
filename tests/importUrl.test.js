@@ -1,5 +1,12 @@
 import { describe, it, expect } from 'vitest';
-import { extractImportText, cleanImportUrl, IMPORT_TEXT_MAX } from '../src/core/importUrl.js';
+import {
+  extractImportText,
+  cleanImportUrl,
+  encodeSetupHash,
+  extractSetupHash,
+  cleanSetupHash,
+  IMPORT_TEXT_MAX,
+} from '../src/core/importUrl.js';
 
 describe('extractImportText', () => {
   it('解析 URL 编码的中文订单文本', () => {
@@ -64,5 +71,29 @@ describe('cleanImportUrl', () => {
   it('空 search / 缺参数不报错', () => {
     cleanImportUrl(fakeLoc(''), { replaceState: () => {} });
     cleanImportUrl(null, null);
+  });
+});
+
+describe('encodeSetupHash / extractSetupHash（一键配置链接）', () => {
+  it('支持中文家庭地址与接口配置的编解码往返', () => {
+    const payload = {
+      v: { endpoint: 'https://example.workers.dev/v1/chat/completions', apiKey: 'pass123', model: 'deepseek-v4.1-flash' },
+      useWorkerAmap: true,
+      homeAddress: '深圳市宝安区XX小区',
+      costPerKm: 0.12,
+      largeText: true,
+    };
+    const hash = encodeSetupHash(payload);
+    expect(hash.startsWith('#setup=')).toBe(true);
+    expect(extractSetupHash(hash)).toEqual(payload);
+  });
+
+  it('非法 hash 返回 null；cleanSetupHash 清掉地址栏 hash', () => {
+    expect(extractSetupHash('')).toBeNull();
+    expect(extractSetupHash('#other=1')).toBeNull();
+    expect(extractSetupHash('#setup=%%%')).toBeNull();
+    const calls = [];
+    cleanSetupHash({ pathname: '/sfc/', search: '', hash: '#setup=abc' }, { replaceState: (...a) => calls.push(a) });
+    expect(calls[0][2]).toBe('/sfc/');
   });
 });
