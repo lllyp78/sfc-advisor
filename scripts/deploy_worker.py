@@ -35,7 +35,7 @@ def ok_json(r):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--token-file", required=True)
-    ap.add_argument("--opencode-key-file", required=True)
+    ap.add_argument("--opencode-key-file", default="")
     ap.add_argument("--amap-key-file", default="")
     ap.add_argument("--passphrase", required=True)
     ap.add_argument("--name", default="sfc-vision-proxy")
@@ -44,9 +44,10 @@ def main():
     args = ap.parse_args()
 
     token = open(args.token_file, encoding="utf-8").read().strip()
-    oc_key = open(args.opencode_key_file, encoding="utf-8").read().strip()
-    if not token or not oc_key:
-        die("token / opencode key 为空")
+    oc_key = open(args.opencode_key_file, encoding="utf-8").read().strip() if args.opencode_key_file else ""
+    amap_key = open(args.amap_key_file, encoding="utf-8").read().strip() if args.amap_key_file else ""
+    if not token:
+        die("token 为空")
     worker_src = open(WORKER_JS, encoding="utf-8").read()
     s = requests.Session()
     s.headers.update({"Authorization": f"Bearer {token}"})
@@ -80,22 +81,24 @@ def main():
             die("注册 workers.dev 子域名失败（可到控制台 Workers & Pages 里手动设置一次）: " + r.text[:300])
     print("workers.dev subdomain:", sub)
 
-    # 3) 上传 Worker 脚本（含绑定：OpenCode/高德 key 为 secret_text，口令/会话号为 plain_text）
+    # 3) 上传 Worker 脚本（含绑定：未传 opencode-key-file 时用 keep_bindings 保留已有 secret_text）
     bindings = [
-        {"type": "secret_text", "name": "OPENCODE_API_KEY", "text": oc_key},
         {"type": "plain_text", "name": "PASSPHRASE", "text": args.passphrase},
         {"type": "plain_text", "name": "SESSION_ID", "text": "sfc-advisor-vision"},
     ]
-    if args.amap_key_file:
-        amap_key = open(args.amap_key_file, encoding="utf-8").read().strip()
-        if amap_key:
-            bindings.append({"type": "secret_text", "name": "AMAP_KEY", "text": amap_key})
-            print("binding AMAP_KEY secret")
+    if oc_key:
+        bindings.append({"type": "secret_text", "name": "OPENCODE_API_KEY", "text": oc_key})
+    if amap_key:
+        bindings.append({"type": "secret_text", "name": "AMAP_KEY", "text": amap_key})
+        print("binding AMAP_KEY secret")
     metadata = {
         "main_module": "worker.js",
         "compatibility_date": "2026-06-01",
         "bindings": bindings,
     }
+    if not oc_key:
+        metadata["keep_bindings"] = ["secret_text"]
+        print("keeping existing secret_text bindings (OPENCODE_API_KEY)")
     files = {
         "metadata": (None, json.dumps(metadata), "application/json"),
         "worker.js": ("worker.js", worker_src.encode("utf-8"), "application/javascript+module"),
